@@ -276,6 +276,7 @@ function assembleCompanyWeeklyReport(company, weekNumber, now = new Date()) {
     assembledAt: now.toISOString(),
     weekNumber: week,
     currentWeek,
+    taskRows: clone(taskRows),
     taskCount: sourceTasks.length,
     tasks: sourceTasks
   };
@@ -321,6 +322,10 @@ function mergeRows(target, source) {
     const key = rowKey(row);
     if (key && keyed.has(key)) {
       keyed.get(key).row = mergeEmpty(keyed.get(key).row, row);
+      return;
+    }
+    if (key) {
+      keyed.set(key, { row: clone(row), index: t.length + keyed.size + rest.length });
       return;
     }
     const fingerprint = JSON.stringify({
@@ -370,9 +375,62 @@ function mergeAssembledDraft(existing, assembled) {
   merged.location = isBlank(merged.location) ? assembled.location : merged.location;
   merged.body = mergeEmpty(merged.body || emptyBody(), assembled.body || emptyBody());
   merged.body.ops = clone(assembled.body?.ops || emptyOps());
-  merged.source = assembled.source || merged.source || {};
+  // Three-way merge keeps deliberate edits while refreshing untouched fields.
+  // Legacy source.tasks retains identity fields but lacks reliable date baselines.
+  const baseline = existing.source?.taskRows || (existing.source?.tasks || []).map((row) => ({
+    ...row, taskId: row.taskId, progress: row.progress,
+    weeklyProgress: row.weeklySummary || '', nextPlan: row.nextWeekPlan || ''
+  }));
+  const previous = new Map(baseline.map((row) => [row.taskId, row]));
+  const edited = new Map((existing.body?.taskRows || []).map((row) => [row.taskId, row]));
+  const syncConflicts = [];
+  merged.body.taskRows = (assembled.body?.taskRows || []).map((fresh) => {
+    const current = edited.get(fresh.taskId);
+    if (!current) return clone(fresh);
+    const base = previous.get(fresh.taskId);
+    const row = clone(fresh);
+    for (const field of Object.keys(fresh).filter((key) => key !== 'taskId')) {
+      if (current[field] === undefined || current[field] === fresh[field]) continue;
+      const hasBase = base && Object.hasOwn(base, field);
+      if (hasBase && current[field] === base[field]) continue;
+      row[field] = current[field];
+      const oldConflict = (existing.source?.syncConflicts || []).some((item) =>
+        item.taskId === fresh.taskId && item.field === field);
+      if (!hasBase || fresh[field] !== base[field] || oldConflict) {
+        syncConflicts.push({ taskId: fresh.taskId, name: fresh.name, field,
+          editedValue: current[field], sourceValue: fresh[field] });
+      }
+    }
+    return row;
+  });
+  const tasksChanged = JSON.stringify(existing.body?.taskRows || []) !== JSON.stringify(merged.body.taskRows);
+  let narrativeStale = Boolean(existing.source?.narrativeStale);
+  if (tasksChanged) {
+    const oldRows = existing.body?.taskRows || [];
+    const name = existing.source?.companyName || assembled.source?.companyName;
+    const compiled = existing.body?.narrativeSource === 'compiled';
+    const weekAutomatic = compiled && existing.body.weekSummary === composeWeekSummary(name, oldRows);
+    const planAutomatic = compiled && existing.body.nextWeekPlan === composeNextPlan(name, oldRows);
+    if (weekAutomatic) merged.body.weekSummary = composeWeekSummary(name, merged.body.taskRows);
+    if (planAutomatic) merged.body.nextWeekPlan = composeNextPlan(name, merged.body.taskRows);
+    narrativeStale = !(weekAutomatic && planAutomatic);
+  }
+  merged.source = { ...clone(assembled.source || {}), syncConflicts, narrativeStale };
   merged.status = merged.status === "published" ? "draft" : merged.status || "draft";
   return merged;
+}
+
+// Compare the reviewed source, not report edits, against freshly assembled data.
+function reportSourceIsCurrent(report, assembled) {
+  if (!Array.isArray(report?.source?.taskRows)) return false;
+  const canonical = (rows) => JSON.stringify((rows || []).map(normalizeTaskRow)
+    .sort((a, b) => a.taskId.localeCompare(b.taskId)));
+  const ids = (rows) => JSON.stringify((rows || []).map((row) => row.taskId).sort());
+  const schedule = (value) => JSON.stringify({ startDate: value?.startDate || '',
+    kickoffDate: value?.kickoffDate || '', endDate: value?.endDate || '' });
+  return schedule(report.source.companySchedule) === schedule(assembled.source.companySchedule) &&
+    canonical(report.source.taskRows) === canonical(assembled.body.taskRows) &&
+    ids(report.body?.taskRows) === ids(assembled.body.taskRows);
 }
 
 function normalizeOps(ops) {
@@ -536,6 +594,7 @@ module.exports = {
   emptyReportDoc,
   assembleCompanyWeeklyReport,
   mergeAssembledDraft,
+  reportSourceIsCurrent,
   normalizeReportDoc,
   normalizeBody,
   newRowId

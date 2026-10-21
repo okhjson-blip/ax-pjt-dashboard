@@ -75,7 +75,7 @@ const API = {
   },
 
   getCompanyWeeklyReport(companyId, week) {
-    return this.request(`/companies/${encodeURIComponent(companyId)}/weekly-reports/${week}`);
+    return this.request(`/companies/${encodeURIComponent(companyId)}/weekly-reports/${week}`, { cache: "no-store" });
   },
 
   saveCompanyWeeklyReport(companyId, week, payload) {

@@ -13,6 +13,7 @@ const {
   getConsultingWeek,
   assembleCompanyWeeklyReport,
   mergeAssembledDraft,
+  reportSourceIsCurrent,
   normalizeReportDoc,
   companyWeeklyReportId
 } = require("./weekly-report");
@@ -33,13 +34,11 @@ async function applyNarrativeDraft(report, company, { onlyBlank = false } = {}) 
   return report;
 }
 
-async function refreshOpenDraft(report, company, weekNumber, options = {}) {
+async function refreshOpenDraft(report, company, weekNumber) {
   const assembled = assembleCompanyWeeklyReport(company, weekNumber);
-  report.body.ops = assembled.body.ops;
-  report.source = assembled.source || report.source;
-  if (options.replaceTasks || !Array.isArray(report.body.taskRows) || report.body.taskRows.length === 0) {
-    report.body.taskRows = assembled.body.taskRows;
-  }
+  const merged = mergeAssembledDraft(report, assembled);
+  report.body = merged.body;
+  report.source = merged.source;
   const weekBlank = !String(report.body.weekSummary || "").trim();
   const planBlank = !String(report.body.nextWeekPlan || "").trim();
   if (!weekBlank && !planBlank) return report;
@@ -295,6 +294,7 @@ function createRouter() {
   });
 
   router.get("/companies/:companyId/weekly-reports/:week", async (req, res, next) => {
+    res.set("Cache-Control", "no-store");
     try {
       const companyId = String(req.params.companyId || "");
       const weekNumber = Number(req.params.week);
@@ -315,8 +315,7 @@ function createRouter() {
           if (latest) report = normalizeReportDoc(latest, company);
         }
         if (report.status !== "published") {
-          const legacyShape = !Array.isArray(saved.body?.taskRows);
-          await refreshOpenDraft(report, company, weekNumber, { replaceTasks: legacyShape });
+          await refreshOpenDraft(report, company, weekNumber);
         }
         return res.json({
           ok: true,
@@ -447,6 +446,17 @@ function createRouter() {
         },
         company
       );
+      const assembled = assembleCompanyWeeklyReport(company, weekNumber);
+      if (!reportSourceIsCurrent(incoming, assembled)) {
+        const refreshed = mergeAssembledDraft(incoming, assembled);
+        refreshed.status = 'draft';
+        refreshed.publishedAt = existing?.publishedAt || null;
+        return res.status(409).json({
+          error: '과제 원본이 변경되었거나 누락된 과제가 있어 초안을 갱신했습니다. 내용을 검토한 뒤 다시 발행해 주세요.',
+          code: 'REPORT_SOURCE_CHANGED', report: refreshed
+        });
+      }
+      incoming.body.ops = assembled.body.ops;
       incoming.status = "published";
       incoming.publishedAt = incoming.publishedAt || new Date().toISOString();
       const saved = await upsertCompanyWeeklyReport(incoming);

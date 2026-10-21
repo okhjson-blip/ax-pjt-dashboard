@@ -153,6 +153,8 @@ function renderWeeklyReportEditorHtml(doc, options = {}) {
 
   return `
     <div class="report-workspace">
+      ${!readonly && doc.source?.narrativeStale ? `<p class="helper" role="alert">과제가 갱신되었습니다. 기존 금주 요약과 차주 계획은 보존했으니 내용을 검토하거나 AI 초안 다시 작성을 실행해 주세요.</p>` : ""}
+      ${!readonly && doc.source?.syncConflicts?.length ? `<div class="helper" role="alert">원본과 다른 직접 수정 내용을 보존했습니다. 아래 항목의 원본과 수정값을 검토한 뒤 발행해 주세요.<ul>${doc.source.syncConflicts.map(item => `<li>${reportEscape(item.name)} · ${reportEscape(({name:"과제명",ownerName:"담당자",dept:"부서",periodStart:"시작일",periodEnd:"종료일",progress:"진척률",weeklyProgress:"금주 진전",nextPlan:"차주 계획"})[item.field] || item.field)}: 원본 ${reportEscape(item.sourceValue)} / 수정값 ${reportEscape(item.editedValue)}</li>`).join("")}</ul></div>` : ""}
       <div class="grid" style="grid-template-columns: 140px 1fr; gap:10px">
         <div class="field">
           <label>주차</label>

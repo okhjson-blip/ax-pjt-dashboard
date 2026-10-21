@@ -73,3 +73,11 @@ test('watchlist includes start and end dates and details use only status bullets
   assert(!html.includes('협력사 주간 제출자료'));
   assert(html.includes('pdf-page-number'));
 });
+
+test('editor shows source conflicts safely and hides them on published reprints',()=>{
+ const ctx=context(),report=doc([]);
+ report.source.syncConflicts=[{name:'<img src=x>',field:'weeklyProgress',sourceValue:'<script>source</script>',editedValue:'Edited'}];
+ const html=ctx.renderWeeklyReportEditorHtml(report);
+ assert(html.includes('role="alert"'));assert(html.includes('&lt;script&gt;source&lt;/script&gt;'));assert(!html.includes('<img src=x>'));
+ assert(!ctx.renderWeeklyReportEditorHtml({...report,status:'published'}).includes('role="alert"'));
+});

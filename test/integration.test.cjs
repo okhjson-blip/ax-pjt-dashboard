@@ -27,7 +27,7 @@ const store={
     const participants=(await db.query('select * from participants order by id')).rows;
     const tasks=(await db.query('select * from tasks order by id')).rows;
     const reports=(await db.query('select * from task_weekly_reports order by id')).rows;
-    return {companies:companies.map(c=>maps.mapCompanyRow(c,participants.filter(p=>p.company_id===c.id).map(p=>maps.mapParticipantRow(p,tasks.filter(t=>t.participant_id===p.id).map(t=>maps.mapTaskRow(t,reports.filter(w=>w.task_id===t.id).map(maps.mapWeeklyReportRow))))))),meta:{}};
+    return {companies:companies.map(c=>maps.mapCompanyRow({...c,start_date:c.start_date?.toISOString?.().slice(0,10) || c.start_date,end_date:c.end_date?.toISOString?.().slice(0,10) || c.end_date},participants.filter(p=>p.company_id===c.id).map(p=>maps.mapParticipantRow(p,tasks.filter(t=>t.participant_id===p.id).map(t=>maps.mapTaskRow(t,reports.filter(w=>w.task_id===t.id).map(maps.mapWeeklyReportRow))))))),meta:{}};
   }),
   applyChanges:async (raw,actor=null)=>{
     const {normalizeChanges,StoreConflictError}=appRequire('./backend/src/store-changes');
@@ -191,6 +191,58 @@ function uiAudit(data){
   await check('pmo_other_company_report_read_blocked',403,()=>api('/companies/c2/weekly-reports/1','pmo'));
   await check('guest_company_narrative_blocked',401,()=>api('/companies/c2/weekly-reports/1/narrative',null,'POST',{}));
   await check('pmo_hub_report_draft_save',403,()=>api('/companies/c1/weekly-reports/1','pmo','PUT',{body:{weekSummary:'Test'}}));
+  await check('draft_get_refreshes_tasks_and_preserves_manual_edit',200,async()=>{
+    const week=appRequire('./backend/src/weekly-report').getConsultingWeek('2026-10-01');
+    const url='/companies/c1/weekly-reports/'+week;
+    const first=(await api(url,'admin')).body.report;
+    first.body.taskRows=first.body.taskRows.slice(0,1);
+    first.body.taskRows[0].nextPlan='Manual plan';
+    await store.upsertCompanyWeeklyReport(first);
+    await db.query("update tasks set progress=80,weekly_summary='Updated source' where id='t1'");
+    const r=await api(url,'admin');
+    assert.equal(r.body.report.body.taskRows.length,2);
+    assert.equal(r.body.report.body.taskRows[0].progress,80);
+    assert.equal(r.body.report.body.taskRows[0].nextPlan,'Manual plan');
+    return r;
+  });
+  await check('publish_rejects_source_changed_after_open_and_allows_reviewed_retry',409,async()=>{
+    const week=appRequire('./backend/src/weekly-report').getConsultingWeek('2026-10-01');
+    const url='/companies/c1/weekly-reports/'+week;
+    const doc=(await api(url,'admin')).body.report;
+    doc.body.taskRows[0].nextPlan='Manual before publish';
+    await db.query("update tasks set progress=80,weekly_summary='Updated after open' where id='t1'");
+    const r=await api(url+'/publish','admin','POST',doc);
+    assert.equal(r.status,409);assert.equal(r.body.code,'REPORT_SOURCE_CHANGED');
+    assert.equal(await store.getCompanyWeeklyReport('c1',week),null);
+    assert.equal(r.body.report.body.taskRows[0].progress,80);
+    assert.equal(r.body.report.body.taskRows[0].nextPlan,'Manual before publish');
+    const retry=await api(url+'/publish','admin','POST',r.body.report);
+    assert.equal(retry.status,200);assert.equal(retry.body.report.status,'published');
+    return r;
+  });
+  await check('publish_rejects_missing_task_rows',409,async()=>{
+    const week=appRequire('./backend/src/weekly-report').getConsultingWeek('2026-10-01');
+    const url='/companies/c1/weekly-reports/'+week;
+    const doc=(await api(url,'admin')).body.report;doc.body.taskRows.pop();
+    const r=await api(url+'/publish','admin','POST',doc);
+    assert.equal(r.status,409);assert.equal(r.body.report.body.taskRows.length,2);
+    return r;
+  });
+  await check('published_reprint_remains_frozen_after_task_source_update',200,async()=>{
+    const week=appRequire('./backend/src/weekly-report').getConsultingWeek('2026-10-01');
+    const url='/companies/c1/weekly-reports/'+week;
+    const doc=(await api(url,'admin')).body.report;
+    const published=await api(url+'/publish','admin','POST',doc);
+    assert.equal(published.status,200);
+    await db.query("update tasks set progress=95,weekly_summary='New source' where id='t1'");
+    const r=await api(url,'admin');
+    assert.deepEqual(r.body.report.body,published.body.report.body);
+    assert.equal(r.body.report.publishedAt,published.body.report.publishedAt);
+    const revise=await api(url+'/publish','admin','POST',{...r.body.report,status:'draft'});
+    assert.equal(revise.status,409);
+    assert.equal((await store.getCompanyWeeklyReport('c1',week)).status,'published');
+    return r;
+  });
   await check('published_report_backfills_schedule_once',200,async()=>{
     await store.upsertCompanyWeeklyReport({id:'legacy-report',companyId:'c1',weekNumber:1,status:'published',title:'Legacy',body:{taskRows:[]},source:{},publishedAt:'2026-10-01T00:00:00Z'});
     const first=await api('/companies/c1/weekly-reports/1','admin');

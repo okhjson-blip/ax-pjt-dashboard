@@ -2117,7 +2117,7 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
       `
       : `
         <button class="btn ghost" data-action="close-modal">취소</button>
-        <button class="btn ghost" data-action="assemble-report">빈 항목 다시 가져오기</button>
+        <button class="btn ghost" data-action="assemble-report">초안 업데이트</button>
         <button class="btn ghost" data-action="save-report-draft">초안 저장</button>
         <button class="btn primary" data-action="publish-report">PDF 발행</button>
       `;
@@ -2694,6 +2694,11 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
         closeModal();
         toast(`PDF 레포트를 발행했습니다. (${filename})`);
       } catch (err) {
+        if (err.body?.code === 'REPORT_SOURCE_CHANGED' && err.body.report) {
+          state.form.reportDoc = err.body.report;
+          state.form.reportRevising = true;
+          render();
+        }
         toast(err.message || "PDF 발행에 실패했습니다.");
       }
     }
@@ -2722,7 +2727,7 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
         state.form.reportDoc = result.report;
         state.form.reportRevising = true;
         render();
-        toast("운영 요약을 최신 수치로 갱신하고, 비어 있는 항목만 과제 주간보고에서 채웠습니다.");
+        toast("과제를 최신 주간보고로 갱신했습니다. 직접 수정한 내용과 충돌 항목을 확인해 주세요.");
       } catch (err) {
         toast(err.message || "초안 재조립에 실패했습니다.");
       }
@@ -2764,6 +2769,7 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
         doc.body.weekSummary = result.weekSummary || "";
         doc.body.nextWeekPlan = result.nextWeekPlan || "";
         doc.body.narrativeSource = result.narrativeSource || "compiled";
+        doc.source.narrativeStale = false;
         render();
         toast(
           result.narrativeSource === "ai"
