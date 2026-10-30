@@ -163,7 +163,7 @@ function collectOpsChecks(company) {
     if (schedule.reason === "stalled") code = "stalled";
     else if (tasks.some((task) => isTaskOverdue(task))) code = "overdue";
     else if (schedule.reason === "no-tasks") code = "no-tasks";
-    else if (tasks.some((task) => !ensureTaskFields(task).reportCompleted)) code = "missing-report";
+    else if (tasks.some((task) => !isTaskCompleted(task) && !ensureTaskFields(task).reportCompleted)) code = "missing-report";
     else if (schedule.reason === "watch" && schedule.diff <= -10) code = "watch";
 
     if (!code) return;
@@ -224,8 +224,15 @@ function taskScheduleClass(task, company) {
 }
 
 /** 과제별 일정 상태(라벨·색) */
+function isTaskCompleted(task) {
+  return Number(task?.progress || 0) >= 100;
+}
+
 function taskScheduleStatus(task, company, now = new Date()) {
   const expected = taskExpectedProgress(task, company, now);
+  if (isTaskCompleted(task)) {
+    return { label: "완료", cls: "green", expected, diff: expected === null ? 0 : Number(task.progress) - expected };
+  }
   if (expected === null) {
     return { label: "일정미설정", cls: "gray", expected: null, diff: 0 };
   }

@@ -26,3 +26,51 @@ test('hub shows peer progress but only own detail navigates to the personal dash
 test('viewing hub summaries cannot add peer changes to a personal save',()=>{
  const {a,ctx}=ui();a.renderCompanyHub();a.state.companies[0].participants[0].tasks[0].name='Edited own task';const changes=vm.runInContext('buildDashboardChanges(audit.state.baseline,audit.state.companies)',ctx);assert.deepEqual(Array.from(changes.tasks.updated,t=>t.id),['t1']);
 });
+
+test('completed tasks show completion and are excluded from weekly report writing choices',()=>{
+ const {a}=ui();const tasks=a.state.companies[0].participants[0].tasks;
+ tasks[0].progress=100;tasks[0].reportCompleted=false;
+ tasks.push({id:'active',name:'Active task',progress:99});
+ a.state.selectedTaskId=null;
+ const html=a.renderPersonalDashboard();
+ assert.equal(a.state.selectedTaskId,'active');
+ assert.match(html,/task-status-badge">완료<\/span>/);
+ assert.match(html,/완료 · 보고 조회/);
+ const options=html.match(/<select id="report-task"[^>]*>([\s\S]*?)<\/select>/)[1];
+ assert(!options.includes('value="t1"'));assert(options.includes('value="active"'));
+});
+
+test('completed task reports remain readable and progress can reopen report writing',()=>{
+ const {a}=ui();const task=a.state.companies[0].participants[0].tasks[0];
+ task.progress=100;a.state.selectedTaskId=task.id;
+ let html=a.renderPersonalDashboard();
+ assert(html.includes('Own report'));assert(html.includes('주간보고 작성 대상에서 제외'));
+ assert(!html.includes('data-action="save-personal"'));
+ assert.match(html,/<textarea id="weekly-summary"[^>]*readonly/);
+ assert(!html.match(/<input id="report-progress"[^>]*>/)[0].includes('disabled'));
+ task.progress=99;html=a.renderPersonalDashboard();
+ assert(html.includes('data-action="save-personal"'));
+ assert(!html.match(/<textarea id="weekly-summary"[^>]*>/)[0].includes('readonly'));
+});
+
+test('past reports use historical progress and keep completed tasks in historical choices',()=>{
+ const {a,ctx}=ui();const company=a.state.companies[0],task=company.participants[0].tasks[0];
+ company.schedule={startDate:'2026-01-01',endDate:'2026-12-31'};
+ task.progress=100;task.weeklyReports=[{weekNumber:1,progress:30,weeklySummary:'Historical report'}];
+ a.state.selectedWeek=1;
+ const html=a.renderPersonalDashboard();
+ assert(html.includes('Historical report'));
+ assert(!html.match(/task-status-badge">([^<]*)/)[1].includes('완료'));
+ assert(html.match(/<select id="report-task"[^>]*>([\s\S]*?)<\/select>/)[1].includes('value="t1"'));
+ assert.equal(ctx.isTaskCompleted({progress:'100'}),true);
+ assert.equal(ctx.isTaskCompleted({progress:99}),false);
+});
+
+test('completed tasks need no weekly report even without a schedule',()=>{
+ const {ctx}=ui();const task={progress:100,reportCompleted:false};
+ assert.equal(ctx.taskScheduleStatus(task,{}).label,'완료');
+ const company={participants:[{id:'p',tasks:[task]}]};
+ assert(!ctx.collectOpsChecks(company).some(row=>row.code==='missing-report'));
+ task.progress=99;
+ assert(ctx.collectOpsChecks(company).some(row=>row.code==='missing-report'));
+});
