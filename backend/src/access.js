@@ -1,5 +1,6 @@
 const { StoreConflictError } = require('./store-changes');
 const { taskEditAccess, denied } = require('../../public/js/task-access');
+const { getConsultingWeek, reportForWeek } = require('../../public/js/weekly-report-state');
 
 class AccessError extends Error {
   constructor(message, code = 'ACCESS_DENIED', source = 'server') {
@@ -41,7 +42,7 @@ function assertCompanyRead(actor, companyId, data, {report = false} = {}) {
   if (actor.companyId !== companyId || (report && actor.role !== 'pmo')) forbid();
 }
 // Keep hub summaries outside the personal write snapshot.
-function scopeDashboard(actor, data) {
+function scopeDashboard(actor, data, now = new Date()) {
   assertActorActive(actor, data);
   if (actor.role === 'admin') return data;
   const ownCompanies=data.companies.filter(c => c.id === actor.companyId);
@@ -51,7 +52,12 @@ function scopeDashboard(actor, data) {
     const taskKeys=['id','name','progress','difficulty','workStatus','startDate','endDate','reportCompleted'];
     result.hubCompanies=ownCompanies.map(c => ({...c,participants:c.participants.map(p => ({
       id:p.id,name:p.name,email:p.email,dept:p.dept,status:p.status,
-      tasks:(p.tasks || []).map(t => ({...Object.fromEntries(taskKeys.filter(k => k in t).map(k => [k,t[k]])),hasInstructorFeedback:Boolean(String(t.instructorFeedback || '').trim())}))
+      tasks:(p.tasks || []).map(t => {
+        const week = getConsultingWeek(c.schedule?.startDate, now);
+        const view = reportForWeek(t, week, week);
+        return {...Object.fromEntries(taskKeys.filter(k => k in t).map(k => [k,t[k]])),
+          reportWeekNumber:week, reportCompleted:view.reportCompleted, hasInstructorFeedback:view.hasInstructorFeedback};
+      })
     }))}));
   }
   return result;

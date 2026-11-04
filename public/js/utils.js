@@ -163,7 +163,7 @@ function collectOpsChecks(company) {
     if (schedule.reason === "stalled") code = "stalled";
     else if (tasks.some((task) => isTaskOverdue(task))) code = "overdue";
     else if (schedule.reason === "no-tasks") code = "no-tasks";
-    else if (tasks.some((task) => !isTaskCompleted(task) && !ensureTaskFields(task).reportCompleted)) code = "missing-report";
+    else if (tasks.some((task) => !isTaskCompleted(task) && !taskReportForWeek(task, getConsultingWeek(company?.schedule?.startDate)).reportCompleted)) code = "missing-report";
     else if (schedule.reason === "watch" && schedule.diff <= -10) code = "watch";
 
     if (!code) return;
@@ -261,18 +261,11 @@ function formatDateTime(iso) {
 }
 
 function getConsultingWeek(startDate, now = new Date()) {
-  if (!startDate) {
-    const yearStart = new Date(now.getFullYear(), 0, 1);
-    const diff = now - yearStart;
-    const oneWeek = 1000 * 60 * 60 * 24 * 7;
-    return Math.max(1, Math.ceil((diff + yearStart.getDay() * 86400000) / oneWeek));
-  }
-  const start = new Date(`${startDate}T00:00:00+09:00`);
-  if (Number.isNaN(start.getTime())) return 1;
-  const current = new Date(now);
-  if (current < start) return 1;
-  const diffMs = current.getTime() - start.getTime();
-  return Math.floor(diffMs / (7 * 24 * 60 * 60 * 1000)) + 1;
+  return DashboardWeeklyReport.getConsultingWeek(startDate, now);
+}
+
+function taskReportForWeek(task, weekNumber, currentWeek = weekNumber) {
+  return DashboardWeeklyReport.reportForWeek(task, weekNumber, currentWeek);
 }
 
 const TASK_STAT_FIELDS = [

@@ -7,7 +7,7 @@ const now = new Date('2026-10-16T12:00:00+09:00');
 class FixedDate extends Date { constructor(...args) { super(...(args.length ? args : [now.getTime()])); } }
 function context() {
   const ctx = vm.createContext({Date: FixedDate});
-  for (const file of ['utils.js', 'report-document.js']) vm.runInContext(fs.readFileSync(`${__dirname}/../public/js/${file}`, 'utf8'), ctx);
+  for (const file of ['weekly-report-state.js', 'utils.js', 'report-document.js']) vm.runInContext(fs.readFileSync(`${__dirname}/../public/js/${file}`, 'utf8'), ctx);
   return ctx;
 }
 function doc(rows) {

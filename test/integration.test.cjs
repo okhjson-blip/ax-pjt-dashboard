@@ -78,7 +78,8 @@ function uiAudit(data){
   const ctx=vm.createContext({console,Date,setTimeout,clearTimeout,API:{setToken:()=>{}},localStorage:storage,sessionStorage:storage,
     window:{alert:()=>{},confirm:()=>true},document:{getElementById:id=>elements[id]||=( {innerHTML:'',addEventListener:()=>{}}),addEventListener:(name,fn)=>listeners[name]=fn,querySelector:()=>null,querySelectorAll:()=>[]}});
   vm.runInContext(fs.readFileSync(path.resolve(__dirname,'../public/js/task-access.js'),'utf8'),ctx);
- vm.runInContext(fs.readFileSync(path.join(root,'public/js/utils.js'),'utf8'),ctx);
+ vm.runInContext(fs.readFileSync(path.join(root,'public/js/weekly-report-state.js'),'utf8'),ctx);
+vm.runInContext(fs.readFileSync(path.join(root,'public/js/utils.js'),'utf8'),ctx);
   const src=fs.readFileSync(path.join(root,'public/js/app.js'),'utf8').replace(/  bootstrap\(\);\s*\}\)\(\);\s*$/,
     'globalThis.audit={state,applyDashboardData,renderTopActions,renderPersonalDashboard,renderTaskDetailModal,renderCompanyHub,renderAdminParticipantOverview,canViewParticipant,canManageParticipant,canManageNotices,lockToOwnParticipant};})();');
   vm.runInContext(src,ctx);

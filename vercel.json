@@ -9,7 +9,7 @@
       "entrypoint": "app.js",
       "functions": {
         "app.js": {
-          "includeFiles": "{backend/**,public/js/task-access.js}",
+          "includeFiles": "{backend/**,public/js/task-access.js,public/js/weekly-report-state.js}",
           "maxDuration": 300
         }
       }

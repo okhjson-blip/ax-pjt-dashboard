@@ -1,6 +1,7 @@
 const { uid } = require("./store-utils");
 const { normalizePmo } = require("./pmo");
 const { composeWeekSummary, composeNextPlan } = require("./report-draft");
+const weeklyState = require('../../public/js/weekly-report-state');
 
 const WORK_STATUSES = ["설계", "개발", "구축", "가동", "운영", "보류"];
 
@@ -19,16 +20,7 @@ function isoDate(date) {
 }
 
 function getConsultingWeek(startDate, now = new Date()) {
-  if (!startDate) {
-    const yearStart = new Date(now.getFullYear(), 0, 1);
-    const diff = now - yearStart;
-    const oneWeek = 1000 * 60 * 60 * 24 * 7;
-    return Math.max(1, Math.ceil((diff + yearStart.getDay() * 86400000) / oneWeek));
-  }
-  const start = new Date(`${startDate}T00:00:00+09:00`);
-  if (Number.isNaN(start.getTime())) return 1;
-  if (now < start) return 1;
-  return Math.floor((now.getTime() - start.getTime()) / (7 * 24 * 60 * 60 * 1000)) + 1;
+  return weeklyState.getConsultingWeek(startDate, now);
 }
 
 function consultingWeekRange(startDate, weekNumber) {
@@ -135,31 +127,8 @@ function companyOpsSummary(company, weekNumber, now = new Date()) {
 }
 
 function reportForWeek(task, weekNumber, currentWeek) {
-  const week = Number(weekNumber);
-  if (Number(currentWeek) === week) {
-    return {
-      progress: Number(task.progress || 0),
-      weeklySummary: task.weeklySummary || "",
-      weeklyDetail: task.weeklyDetail || "",
-      weeklyIssues: task.weeklyIssues || "",
-      nextWeekPlan: task.nextWeekPlan || "",
-      instructorFeedback: task.instructorFeedback || "",
-      workStatus: normalizeWorkStatus(task.workStatus),
-      reportCompleted: Boolean(task.reportCompleted)
-    };
-  }
-  const snap = (task.weeklyReports || []).find((row) => Number(row.weekNumber) === week);
-  if (!snap) return null;
-  return {
-    progress: Number(snap.progress || 0),
-    weeklySummary: snap.weeklySummary || "",
-    weeklyDetail: snap.weeklyDetail || "",
-    weeklyIssues: snap.weeklyIssues || "",
-    nextWeekPlan: snap.nextWeekPlan || "",
-    instructorFeedback: snap.instructorFeedback || "",
-    workStatus: normalizeWorkStatus(snap.workStatus || task.workStatus),
-    reportCompleted: Boolean(snap.reportCompleted)
-  };
+  const view = weeklyState.reportForWeek(task, weekNumber, currentWeek);
+  return view ? { ...view, workStatus: normalizeWorkStatus(view.workStatus) } : null;
 }
 
 function taskAssignee(task, participant) {

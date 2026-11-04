@@ -27,17 +27,19 @@
 
   let saveSeq = 0;
 
-  function taskReportPatch(task, extra = {}) {
+  function taskReportPatch(task, extra = {}, company = currentCompany()) {
     const t = ensureTaskFields(task) || {};
+    const week = currentWeekNumber(company);
+    const view = taskReportForWeek(t, week);
     return {
       progress: Number(t.progress || 0),
-      weeklySummary: t.weeklySummary || "",
-      weeklyDetail: t.weeklyDetail || "",
-      weeklyIssues: t.weeklyIssues || "",
-      nextWeekPlan: t.nextWeekPlan || "",
-      instructorFeedback: t.instructorFeedback || "",
+      weeklySummary: view.weeklySummary,
+      weeklyDetail: view.weeklyDetail,
+      weeklyIssues: view.weeklyIssues,
+      nextWeekPlan: view.nextWeekPlan,
+      instructorFeedback: view.instructorFeedback,
       workStatus: t.workStatus || "개발",
-      reportCompleted: Boolean(t.reportCompleted),
+      reportCompleted: view.reportCompleted,
       ...extra
     };
   }
@@ -72,44 +74,20 @@
     return selectedWeekNumber(company) === currentWeekNumber(company);
   }
 
-  function getTaskWeekSnapshot(task, weekNumber) {
-    if (!task) return null;
-    ensureTaskFields(task);
-    return (task.weeklyReports || []).find((r) => Number(r.weekNumber) === Number(weekNumber)) || null;
+  function reportFormMatchesWeek(company) {
+    const displayedWeek = document.getElementById('weekly-summary')?.dataset?.weekNumber;
+    if (displayedWeek && Number(displayedWeek) !== selectedWeekNumber(company)) {
+      toast('주차가 변경되었습니다. 작성 중인 내용을 보관한 뒤 새로고침해 주세요.');
+      return false;
+    }
+    return true;
   }
 
   function viewTaskReport(task, company = currentCompany()) {
     const t = ensureTaskFields(task);
     if (!t) return emptyReportView(true);
     const week = selectedWeekNumber(company);
-    if (isViewingCurrentWeek(company)) {
-      return {
-        progress: Number(t.progress || 0),
-        weeklySummary: t.weeklySummary || "",
-        weeklyDetail: t.weeklyDetail || "",
-        weeklyIssues: t.weeklyIssues || "",
-        nextWeekPlan: t.nextWeekPlan || "",
-        instructorFeedback: t.instructorFeedback || "",
-        workStatus: t.workStatus || "개발",
-        reportCompleted: Boolean(t.reportCompleted),
-        savedAt: state.lastLocalSaveAt || state.meta?.lastSavedAt || null,
-        missing: false
-      };
-    }
-    const snap = getTaskWeekSnapshot(t, week);
-    if (!snap) return emptyReportView(true);
-    return {
-      progress: Number(snap.progress || 0),
-      weeklySummary: snap.weeklySummary || "",
-      weeklyDetail: snap.weeklyDetail || "",
-      weeklyIssues: snap.weeklyIssues || "",
-      nextWeekPlan: snap.nextWeekPlan || "",
-      instructorFeedback: snap.instructorFeedback || "",
-      workStatus: snap.workStatus || t.workStatus || "개발",
-      reportCompleted: Boolean(snap.reportCompleted),
-      savedAt: snap.savedAt || null,
-      missing: false
-    };
+    return taskReportForWeek(t, week, currentWeekNumber(company)) || emptyReportView(true);
   }
 
   function upsertTaskWeekSnapshot(task, weekNumber, patch) {
@@ -717,6 +695,7 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
                 ? filtered
                     .map(({ company, participant, task }) => {
                       const sched = scheduleStatus(company, participant);
+                      const feedback = taskReportForWeek(task, currentWeekNumber(company)).instructorFeedback;
                       return `
               <tr>
                 <td>${escapeHtml(company.name)}</td>
@@ -725,7 +704,7 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
                 <td>${escapeHtml(participant.dept)}</td>
                 <td>${renderProgress(Number(task.progress || 0), sched.cls)}</td>
                 <td><span class="badge ${sched.cls}">${sched.label}</span></td>
-                <td>${task.instructorFeedback ? escapeHtml(task.instructorFeedback) : '<span class="helper">피드백 없음</span>'}</td>
+                <td>${feedback ? escapeHtml(feedback) : '<span class="helper">피드백 없음</span>'}</td>
                 <td>
                   <div class="table-actions">
                     <button class="btn ghost small" data-action="view-person" data-company="${company.id}" data-participant="${participant.id}" data-task="${task.id}">상세</button>
@@ -936,10 +915,11 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
                 ? taskRows
                     .map(({ company: c, participant, task }) => {
                       const sched = scheduleStatus(c, participant);
-                      const reportDone = Boolean(ensureTaskFields(task)?.reportCompleted);
+                      const report = taskReportForWeek(task, currentWeekNumber(c));
+                      const reportDone = Boolean(report?.reportCompleted);
                       const reportLabel = isTaskCompleted(task) ? "완료 · 주간보고 대상 제외" : reportDone ? "주간보고 작성완료" : "주간보고 미작성";
                       const reportCls = isTaskCompleted(task) || reportDone ? "green" : "red";
-                      const feedbackDone = Boolean(task?.hasInstructorFeedback || task?.instructorFeedback?.trim());
+                      const feedbackDone = Boolean(report?.hasInstructorFeedback);
                       const canOpenDetail = canViewParticipant(participant);
                       return `
               <div class="task-progress-card ${participant.id === state.auth?.participantId ? "mine" : ""}">
@@ -1201,7 +1181,7 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
               </div>
               <div class="field">
                 <label>금주 진전 *</label>
-                <textarea id="weekly-summary" placeholder="한두 문장으로 이번 주 진전을 적어 주세요." ${canEditReport ? "" : "readonly class='readonly'"}>${escapeHtml(reportView.weeklySummary || "")}</textarea>
+                <textarea id="weekly-summary" data-week-number="${week}" placeholder="한두 문장으로 이번 주 진전을 적어 주세요." ${canEditReport ? "" : "readonly class='readonly'"}>${escapeHtml(reportView.weeklySummary || "")}</textarea>
               </div>
               <div class="field">
                 <label>진행 상세</label>
@@ -1220,7 +1200,7 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
                 <label>컨설턴트 피드백</label>
                 <textarea id="task-feedback" ${canEditFeedback ? "" : "readonly class='readonly'"}>${escapeHtml(reportView.instructorFeedback || "")}</textarea>
               </div>
-              ${reportView.instructorFeedback ? "" : '<p class="helper">선택한 과제에 등록된 컨설턴트 피드백이 없습니다.</p>'}
+              ${reportView.instructorFeedback ? "" : '<p class="helper">선택한 주차에 등록된 컨설턴트 피드백이 없습니다.</p>'}
               <p class="helper">${viewingCurrent ? "마지막 저장 시각" : "해당 주 저장 시각"}: ${formatDateTime(reportView.savedAt || state.lastLocalSaveAt || state.meta?.lastSavedAt)}</p>
             `
                 : '<div class="empty">등록된 과제가 없습니다. 과제를 추가한 뒤 과제별 주간 보고를 작성하세요.</div>'
@@ -2792,6 +2772,7 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
     if (action === 'save-personal' || action === 'save-feedback' || action === 'delete-personal-report') {
       const company=currentCompany(),participant=currentParticipant(),task=currentTask();
       if (!task) return toast('과제를 먼저 추가해 주세요.');
+      if (!reportFormMatchesWeek(company)) return;
       if (!canManageParticipant(participant)) return toast('본인 보고서만 수정할 수 있습니다.');
       if (action === 'save-feedback' && !isAdmin()) return toast('관리자만 피드백을 수정할 수 있습니다.');
       const current=isViewingCurrentWeek(company),week=selectedWeekNumber(company);
@@ -2800,7 +2781,7 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
       if (action === 'delete-personal-report') {
         if (!window.confirm('선택한 주간보고를 삭제할까요? 과제는 유지됩니다.')) return;
         task.weeklyReports=task.weeklyReports.filter(r => Number(r.weekNumber)!==week);
-        if (current) Object.assign(task,{weeklySummary:'',weeklyDetail:'',weeklyIssues:'',nextWeekPlan:'',reportCompleted:false});
+        if (current) Object.assign(task,{weeklySummary:'',weeklyDetail:'',weeklyIssues:'',nextWeekPlan:'',instructorFeedback:'',reportCompleted:false});
         if (await persist('주간보고를 삭제했습니다.')) render();
         return;
       }
@@ -3123,14 +3104,20 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
       if (!isMine(participant)) return;
       const task = participant.tasks.find((t) => t.id === el.dataset.task);
       if (!task) return;
+      if (!reportFormMatchesWeek(company)) {
+        el.value = task.progress;
+        return;
+      }
       const wasCompleted = isTaskCompleted(task);
       task.progress = Number(el.value);
       const refreshReport = Boolean(document.getElementById('weekly-summary')?.readOnly) !== isTaskCompleted(task);
       if (!wasCompleted && isTaskCompleted(task)) {
+        const patch = taskReportPatch(task);
         for (const [field, id] of Object.entries({ weeklySummary: 'weekly-summary', weeklyDetail: 'weekly-detail', weeklyIssues: 'weekly-issues', nextWeekPlan: 'task-next-plan' })) {
           const input = document.getElementById(id);
-          if (input) task[field] = input.value;
+          if (input) patch[field] = input.value;
         }
+        upsertTaskWeekSnapshot(task, currentWeekNumber(company), patch);
       }
       const statusCls = taskScheduleClass(task, company);
       const reportValue = document.getElementById("report-progress-value");
@@ -3160,12 +3147,18 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
 
       clearTimeout(progressSaveTimer);
       const taskId = task.id;
+      const companyId = company.id, participantId = participant.id;
+      const week = currentWeekNumber(company);
       const progress = task.progress;
       progressSaveTimer = setTimeout(async () => {
-        const latest = currentParticipant()?.tasks.find((t) => t.id === taskId);
+        const latestCompany = state.companies.find(c => c.id === companyId);
+        const latest = latestCompany?.participants.find(p => p.id === participantId)?.tasks.find(t => t.id === taskId);
         if (!latest) return;
         latest.progress = progress;
-        upsertTaskWeekSnapshot(latest, currentWeekNumber(), taskReportPatch(latest));
+        upsertTaskWeekSnapshot(latest, week, {
+          ...taskReportForWeek(latest, week, currentWeekNumber(latestCompany)),
+          progress
+        });
         if (await persist("진척도를 저장했습니다.") && refreshReport && state.selectedTaskId === taskId) render();
       }, 400);
     }

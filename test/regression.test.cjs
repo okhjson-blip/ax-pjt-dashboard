@@ -4,7 +4,8 @@ const root=fs.existsSync(path.join(__dirname,'../backend'))?path.resolve(__dirna
 const req=createRequire(path.join(root,'package.json'));
 const access=req('./backend/src/access');
 const {normalizeChanges,applyChangesToNested}=req('./backend/src/store-changes');
-const utils=vm.createContext({console});vm.runInContext(fs.readFileSync(path.join(root,'public/js/utils.js'),'utf8'),utils);
+const utils=vm.createContext({console});vm.runInContext(fs.readFileSync(path.join(root,'public/js/weekly-report-state.js'),'utf8'),utils);
+vm.runInContext(fs.readFileSync(path.join(root,'public/js/utils.js'),'utf8'),utils);
 function fixture(){return {companies:[{id:'c1',name:'One',pmo:{members:[{name:'PMO',email:'pmo@example.com'}]},participants:[{id:'p1',name:'Owner',email:'owner@example.com',tasks:[{id:'t1',name:'Own',members:[]}]},{id:'p2',name:'Peer',email:'peer@example.com',tasks:[{id:'t2',name:'Other',weeklySummary:'private report',members:[]}]}]},{id:'c2',name:'Two',participants:[{id:'p3',tasks:[{id:'t3',name:'Foreign'}]}]}]};}
 const participant={role:'participant',companyId:'c1',participantId:'p1',email:'owner@example.com',name:'Owner'},pmo={role:'pmo',companyId:'c1',participantId:'p1',name:'PMO',email:'pmo@example.com'};
 test('unchanged duplicate-email members produce no changes',()=>{utils.data=fixture();vm.runInContext(`data.companies[0].participants[0].tasks[0].members=[{name:'One',email:'same@example.com',role:'과제 담당자'},{name:'One',email:'same@example.com',role:'과제 리더'}];base=snapshotDashboard(data.companies);result=buildDashboardChanges(base,data.companies)`,utils);assert.equal(Object.keys(utils.result).length,0);});

@@ -36,7 +36,8 @@ function harness({ fail = false, email = 'owner@example.com', role = 'participan
   const root = path.resolve(__dirname, '..');
   const policyPath = path.join(root, 'public/js/task-access.js');
   vm.runInContext(fs.readFileSync(policyPath, 'utf8'), ctx);
-  vm.runInContext(fs.readFileSync(path.join(root, 'public/js/utils.js'), 'utf8'), ctx);
+  vm.runInContext(fs.readFileSync(path.join(root, 'public/js/weekly-report-state.js'), 'utf8'), ctx);
+vm.runInContext(fs.readFileSync(path.join(root, 'public/js/utils.js'), 'utf8'), ctx);
   vm.runInContext(fs.readFileSync(path.join(root, 'public/js/app.js'), 'utf8').replace(/  bootstrap\(\);\s*\}\)\(\);\s*$/,
     'globalThis.audit={state,applyDashboardData,renderTaskDetailModal,renderCompanyHub,persist};})();'), ctx);
   ctx.audit.applyDashboardData(structuredClone(data));

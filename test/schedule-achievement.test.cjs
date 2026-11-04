@@ -3,6 +3,7 @@ const weekly=require('../backend/src/weekly-report');
 const now=new Date('2026-10-15T12:00:00+09:00');
 class FixedDate extends Date {constructor(...args){super(...(args.length?args:[now.getTime()]));}static now(){return now.getTime();}}
 const ctx=vm.createContext({Date:FixedDate,console});
+vm.runInContext(fs.readFileSync(path.resolve(__dirname,'../public/js/weekly-report-state.js'),'utf8'),ctx);
 vm.runInContext(fs.readFileSync(path.resolve(__dirname,'../public/js/utils.js'),'utf8'),ctx);
 vm.runInContext(fs.readFileSync(path.resolve(__dirname,'../public/js/report-document.js'),'utf8'),ctx);
 function company(tasks){return {id:'c1',name:'Test company',schedule:{startDate:'2026-10-01',endDate:'2026-10-31'},participants:[{id:'p1',name:'Owner',tasks:tasks.map((t,i)=>({id:'t'+i,startDate:'2026-10-01',endDate:'2026-10-31',difficulty:'중',...t}))}]};}
