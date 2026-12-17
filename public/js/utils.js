@@ -144,17 +144,28 @@ function isTaskOverdue(task, now = new Date()) {
 const OPS_PRIORITY = {
   stalled: { priority: 1, label: "일정 정체" },
   overdue: { priority: 2, label: "기한 초과" },
+  "consecutive-absence": { priority: 2, label: "연속 결석" },
   "no-tasks": { priority: 3, label: "과제 미등록" },
   "missing-report": { priority: 4, label: "보고 미작성" },
   watch: { priority: 5, label: "일정 주의" }
 };
 
 /**
- * 운영 체크: 참여자당 최상위 이슈 1건.
- * P1 정체 → P2 기한초과 → P3 과제없음 → P4 보고미작성 → P5 정상구간 중 diff≤−10
+ * 운영 체크: 참여자당 최상위 일정/보고 이슈 1건 + 연속 결석(2회 이상) 주의 알림.
+ * P1 정체 → P2 기한초과·연속결석 → P3 과제없음 → P4 보고미작성 → P5 정상구간 중 diff≤−10
  */
-function collectOpsChecks(company) {
+function collectOpsChecks(company, attendanceAlerts = null) {
   const rows = [];
+  const absenceByParticipant = new Map();
+  if (Array.isArray(attendanceAlerts)) {
+    attendanceAlerts.forEach((item) => {
+      const count = Number(item?.consecutiveAbsences || 0);
+      if (item?.participantId && count >= 2) {
+        absenceByParticipant.set(item.participantId, count);
+      }
+    });
+  }
+
   (company?.participants || []).forEach((participant) => {
     const schedule = scheduleStatus(company, participant);
     const tasks = participant.tasks || [];
@@ -166,21 +177,52 @@ function collectOpsChecks(company) {
     else if (tasks.some((task) => !isTaskCompleted(task) && !taskReportForWeek(task, getConsultingWeek(company?.schedule?.startDate)).reportCompleted)) code = "missing-report";
     else if (schedule.reason === "watch" && schedule.diff <= -10) code = "watch";
 
-    if (!code) return;
-    const meta = OPS_PRIORITY[code];
-    rows.push({
-      participant,
-      schedule,
-      code,
-      priority: meta.priority,
-      label: meta.label
-    });
+    if (code) {
+      const meta = OPS_PRIORITY[code];
+      rows.push({
+        participant,
+        schedule,
+        code,
+        priority: meta.priority,
+        label: meta.label
+      });
+    }
+
+    const consecutiveAbsences = absenceByParticipant.get(participant.id) || 0;
+    if (consecutiveAbsences >= 2) {
+      const meta = OPS_PRIORITY["consecutive-absence"];
+      rows.push({
+        participant,
+        schedule,
+        code: "consecutive-absence",
+        priority: meta.priority,
+        label: `${meta.label} (${consecutiveAbsences}회)`,
+        consecutiveAbsences
+      });
+    }
   });
 
   return rows.sort((a, b) => {
     if (a.priority !== b.priority) return a.priority - b.priority;
+    if (a.code === "consecutive-absence" && b.code === "consecutive-absence") {
+      return (b.consecutiveAbsences || 0) - (a.consecutiveAbsences || 0);
+    }
     return (a.schedule.diff || 0) - (b.schedule.diff || 0);
   });
+}
+
+function attendanceStatusMeta(status) {
+  if (status === "present") return { label: "출석", cls: "green" };
+  if (status === "absent") return { label: "결석", cls: "red" };
+  return { label: "미체크", cls: "gray" };
+}
+
+function attendanceRateClass(rate) {
+  if (rate == null || !Number.isFinite(Number(rate))) return "gray";
+  const value = Number(rate);
+  if (value >= 80) return "green";
+  if (value >= 60) return "blue";
+  return "red";
 }
 
 function stalledParticipants(company) {

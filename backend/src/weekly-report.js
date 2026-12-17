@@ -558,6 +558,7 @@ module.exports = {
   formatPeriodLabel,
   normalizeWorkStatus,
   companyWeeklyReportId,
+  countedParticipants,
   companyOpsSummary,
   emptyBody,
   emptyReportDoc,

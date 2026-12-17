@@ -114,10 +114,11 @@ function mapTaskRow(row, weeklyReports = []) {
 const PAGE_SIZE = 1000;
 
 // PostgREST는 요청당 최대 행 수(기본 1000)를 넘으면 잘라서 반환하므로 끝까지 페이지를 읽는다.
-async function selectAll(sb, table, orderColumns) {
+async function selectAll(sb, table, orderColumns, filterFn = null) {
   const rows = [];
   for (let from = 0; ; from += PAGE_SIZE) {
     let query = sb.from(table).select("*");
+    if (typeof filterFn === "function") query = filterFn(query);
     for (const column of orderColumns) query = query.order(column, { ascending: true });
     const { data, error } = await query.range(from, from + PAGE_SIZE - 1);
     if (error) throw error;
@@ -338,6 +339,153 @@ async function upsertCompanyWeeklyReport(doc) {
   });
 }
 
+function mapAttendanceSessionRow(row) {
+  return {
+    id: row.id,
+    companyId: row.company_id,
+    sessionDate: row.session_date ? String(row.session_date).slice(0, 10) : "",
+    weekNumber: Number(row.week_number || 1),
+    title: row.title || "",
+    status: row.status === "closed" ? "closed" : "open",
+    checkinCode: row.checkin_code || "",
+    openedAt: row.opened_at || null,
+    closedAt: row.closed_at || null,
+    createdAt: row.created_at || null,
+    updatedAt: row.updated_at || null
+  };
+}
+
+function mapAttendanceRecordRow(row) {
+  return {
+    id: row.id,
+    sessionId: row.session_id,
+    companyId: row.company_id,
+    participantId: row.participant_id,
+    status: row.status === "present" ? "present" : "absent",
+    checkedInAt: row.checked_in_at || null,
+    checkedByRole: row.checked_by_role || "participant",
+    checkedByName: row.checked_by_name || "",
+    note: row.note || "",
+    createdAt: row.created_at || null,
+    updatedAt: row.updated_at || null
+  };
+}
+
+async function listAttendance(companyId = null) {
+  return withSupabaseRetry(async () => {
+    const sb = getSupabaseAdmin();
+    const filter = companyId ? (q) => q.eq("company_id", companyId) : null;
+    const [sessionRows, recordRows] = await Promise.all([
+      selectAll(sb, "attendance_sessions", ["session_date", "created_at", "id"], filter),
+      selectAll(sb, "attendance_records", ["created_at", "id"], filter)
+    ]);
+    return {
+      sessions: (sessionRows || []).map(mapAttendanceSessionRow),
+      records: (recordRows || []).map(mapAttendanceRecordRow)
+    };
+  });
+}
+
+async function getAttendanceSession(sessionId) {
+  return withSupabaseRetry(async () => {
+    const sb = getSupabaseAdmin();
+    const { data, error } = await sb
+      .from("attendance_sessions")
+      .select("*")
+      .eq("id", sessionId)
+      .maybeSingle();
+    if (error) throw error;
+    return data ? mapAttendanceSessionRow(data) : null;
+  });
+}
+
+async function createAttendanceSession(session) {
+  return withSupabaseRetry(async () => {
+    const sb = getSupabaseAdmin();
+    const nowIso = new Date().toISOString();
+    const row = {
+      id: session.id,
+      company_id: session.companyId,
+      session_date: session.sessionDate,
+      week_number: Number(session.weekNumber || 1),
+      title: session.title || "",
+      status: session.status === "closed" ? "closed" : "open",
+      checkin_code: session.checkinCode || "",
+      opened_at: session.openedAt || nowIso,
+      closed_at: session.status === "closed" ? session.closedAt || nowIso : null
+    };
+    const { data, error } = await sb
+      .from("attendance_sessions")
+      .insert(row)
+      .select("*")
+      .single();
+    if (error) throw mapChangeError(error);
+    return mapAttendanceSessionRow(data);
+  });
+}
+
+async function updateAttendanceSession(sessionId, patch) {
+  return withSupabaseRetry(async () => {
+    const sb = getSupabaseAdmin();
+    const update = {};
+    if (patch.sessionDate !== undefined) update.session_date = patch.sessionDate;
+    if (patch.weekNumber !== undefined) update.week_number = Number(patch.weekNumber);
+    if (patch.title !== undefined) update.title = patch.title;
+    if (patch.status !== undefined) update.status = patch.status === "closed" ? "closed" : "open";
+    if (patch.checkinCode !== undefined) update.checkin_code = patch.checkinCode;
+    if (patch.openedAt !== undefined) update.opened_at = patch.openedAt;
+    if (patch.closedAt !== undefined) update.closed_at = patch.closedAt;
+    const { data, error } = await sb
+      .from("attendance_sessions")
+      .update(update)
+      .eq("id", sessionId)
+      .select("*")
+      .maybeSingle();
+    if (error) throw mapChangeError(error);
+    return data ? mapAttendanceSessionRow(data) : null;
+  });
+}
+
+async function deleteAttendanceSession(sessionId) {
+  return withSupabaseRetry(async () => {
+    const sb = getSupabaseAdmin();
+    const { data, error } = await sb
+      .from("attendance_sessions")
+      .delete()
+      .eq("id", sessionId)
+      .select("id");
+    if (error) throw mapChangeError(error);
+    return Boolean(data && data.length);
+  });
+}
+
+async function upsertAttendanceRecords(records) {
+  const items = Array.isArray(records) ? records : [];
+  if (!items.length) return [];
+  return withSupabaseRetry(async () => {
+    const sb = getSupabaseAdmin();
+    const nowIso = new Date().toISOString();
+    const rows = items.map((item) => ({
+      id: item.id || uid("att"),
+      session_id: item.sessionId,
+      company_id: item.companyId,
+      participant_id: item.participantId,
+      status: item.status === "present" ? "present" : "absent",
+      checked_in_at: item.checkedInAt || null,
+      checked_by_role: item.checkedByRole || "participant",
+      checked_by_name: item.checkedByName || "",
+      note: item.note || "",
+      updated_at: nowIso
+    }));
+    const { data, error } = await sb
+      .from("attendance_records")
+      .upsert(rows, { onConflict: "session_id,participant_id" })
+      .select("*");
+    if (error) throw mapChangeError(error);
+    return (data || []).map(mapAttendanceRecordRow);
+  });
+}
+
 async function resetData() {
   const seed = createSeedData();
   return writeData(seed);
@@ -352,6 +500,12 @@ module.exports = {
   getCompanyWeeklyReport,
   upsertCompanyWeeklyReport,
   backfillCompanyWeeklyReportSource,
+  listAttendance,
+  getAttendanceSession,
+  createAttendanceSession,
+  updateAttendanceSession,
+  deleteAttendanceSession,
+  upsertAttendanceRecords,
   uid,
   weeklyReportId
 };

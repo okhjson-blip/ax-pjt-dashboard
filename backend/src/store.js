@@ -20,6 +20,12 @@ module.exports = {
   getCompanyWeeklyReport: (...args) => driver.getCompanyWeeklyReport(...args),
   upsertCompanyWeeklyReport: (...args) => driver.upsertCompanyWeeklyReport(...args),
   backfillCompanyWeeklyReportSource: (...args) => driver.backfillCompanyWeeklyReportSource(...args),
+  listAttendance: (...args) => driver.listAttendance(...args),
+  getAttendanceSession: (...args) => driver.getAttendanceSession(...args),
+  createAttendanceSession: (...args) => driver.createAttendanceSession(...args),
+  updateAttendanceSession: (...args) => driver.updateAttendanceSession(...args),
+  deleteAttendanceSession: (...args) => driver.deleteAttendanceSession(...args),
+  upsertAttendanceRecords: (...args) => driver.upsertAttendanceRecords(...args),
   uid,
   isSupabaseConfigured
 };

@@ -5,9 +5,9 @@
   "private": true,
   "main": "app.js",
   "scripts": {
-    "start": "node backend/src/server.js",
-    "dev": "node --watch backend/src/server.js",
-    "reset-data": "node backend/src/reset-data.js",
+    "start": "node --use-env-proxy --use-system-ca backend/src/server.js",
+    "dev": "node --use-env-proxy --use-system-ca --watch backend/src/server.js",
+    "reset-data": "node --use-env-proxy --use-system-ca backend/src/reset-data.js",
     "db:start": "supabase start",
     "db:stop": "supabase stop",
     "db:status": "supabase status",

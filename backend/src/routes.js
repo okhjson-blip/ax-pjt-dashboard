@@ -7,8 +7,26 @@ const {
   isSupabaseConfigured,
   getCompanyWeeklyReport,
   upsertCompanyWeeklyReport,
-  backfillCompanyWeeklyReportSource
+  backfillCompanyWeeklyReportSource,
+  listAttendance,
+  getAttendanceSession,
+  createAttendanceSession,
+  updateAttendanceSession,
+  deleteAttendanceSession,
+  upsertAttendanceRecords
 } = require("./store");
+const {
+  todayKstIso,
+  isIsoDate,
+  parseCheckinCode,
+  normalizeAttendanceStatus,
+  normalizeSessionStatus,
+  targetParticipantsForCompany,
+  resolveActorParticipant,
+  buildCompanyAttendance,
+  buildAttendanceSummary,
+  buildAttendanceCsv
+} = require("./attendance");
 const {
   getConsultingWeek,
   assembleCompanyWeeklyReport,
@@ -94,6 +112,8 @@ function createRouter() {
       const data=await readData(); assertActorActive(actor,data);
       const companyReport=req.path.match(/^\/companies\/([^/]+)\/weekly-reports\//);
       if (companyReport) assertCompanyRead(actor,decodeURIComponent(companyReport[1]),data,{report:true});
+      const companyAttendance=req.path.match(/^\/companies\/([^/]+)\/attendance(?:\/|$)/);
+      if (companyAttendance) assertCompanyRead(actor,decodeURIComponent(companyAttendance[1]),data);
       req.actor=actor; req.dashboard=data; next();
     } catch(err) { next(err); }
   });
@@ -524,6 +544,432 @@ function createRouter() {
         companies: data.companies.length,
         requestedAt,
         rows
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // --- 참여자 출석체크 및 출석현황 관리 ---
+
+  router.get("/attendance/summary", async (req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      if (!requireAdmin(req, res)) return;
+      const data = await readData();
+      const { sessions, records } = await listAttendance();
+      res.json({ ok: true, ...buildAttendanceSummary(data.companies, sessions, records) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get("/companies/:companyId/attendance", async (req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      const companyId = String(req.params.companyId || "");
+      const data = await readData();
+      const company = data.companies.find((c) => c.id === companyId);
+      if (!company) return res.status(404).json({ error: "협력사를 찾을 수 없습니다." });
+      const { sessions, records } = await listAttendance(companyId);
+      res.json({
+        ok: true,
+        ...buildCompanyAttendance(company, sessions, records, req.actor)
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get("/companies/:companyId/attendance/export.csv", async (req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      if (!["admin", "pmo"].includes(req.actor?.role)) {
+        return res.status(403).json({ error: "관리자 또는 소속 협력사 PMO만 출석 현황을 다운로드할 수 있습니다." });
+      }
+      const companyId = String(req.params.companyId || "");
+      const data = await readData();
+      const company = data.companies.find((c) => c.id === companyId);
+      if (!company) return res.status(404).json({ error: "협력사를 찾을 수 없습니다." });
+      const { sessions, records } = await listAttendance(companyId);
+      const csv = buildAttendanceCsv(company, sessions, records);
+      const safeName = String(company.name || "company").replace(/[\\/:*?"<>|]/g, "_");
+      const filename = `출석현황_${safeName}_${todayKstIso()}.csv`;
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="attendance_${encodeURIComponent(company.id)}.csv"; filename*=UTF-8''${encodeURIComponent(filename)}`
+      );
+      res.send(csv);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post("/companies/:companyId/attendance/sessions", async (req, res, next) => {
+    try {
+      if (!requireAdmin(req, res)) return;
+      const companyId = String(req.params.companyId || "");
+      const data = await readData();
+      const company = data.companies.find((c) => c.id === companyId);
+      if (!company) return res.status(404).json({ error: "협력사를 찾을 수 없습니다." });
+
+      const sessionDate = String(req.body?.sessionDate || todayKstIso()).trim();
+      if (!isIsoDate(sessionDate)) {
+        return res.status(400).json({ error: "올바른 출석 일자(YYYY-MM-DD)를 입력해 주세요." });
+      }
+      const computedWeek = getConsultingWeek(
+        company.schedule?.startDate,
+        new Date(`${sessionDate}T12:00:00+09:00`)
+      );
+      const weekNumber =
+        req.body?.weekNumber != null && req.body?.weekNumber !== ""
+          ? Number(req.body.weekNumber)
+          : computedWeek;
+      if (!Number.isInteger(weekNumber) || weekNumber < 1) {
+        return res.status(400).json({ error: "주차는 1 이상의 정수여야 합니다." });
+      }
+      const title = String(req.body?.title || "").trim() || `${weekNumber}주차 컨설팅`;
+      const useCode = Boolean(req.body?.useCode);
+      const parsedCode = parseCheckinCode(req.body?.checkinCode, { useCode });
+      if (!parsedCode.ok) {
+        return res.status(400).json({ error: parsedCode.error });
+      }
+
+      const session = await createAttendanceSession({
+        id: uid("as"),
+        companyId,
+        sessionDate,
+        weekNumber,
+        title,
+        status: "open",
+        checkinCode: parsedCode.code,
+        openedAt: new Date().toISOString(),
+        closedAt: null
+      });
+      const { sessions, records } = await listAttendance(companyId);
+      res.status(201).json({
+        ok: true,
+        session,
+        attendance: buildCompanyAttendance(company, sessions, records, req.actor)
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.patch("/companies/:companyId/attendance/sessions/:sessionId", async (req, res, next) => {
+    try {
+      if (!requireAdmin(req, res)) return;
+      const companyId = String(req.params.companyId || "");
+      const sessionId = String(req.params.sessionId || "");
+      const data = await readData();
+      const company = data.companies.find((c) => c.id === companyId);
+      if (!company) return res.status(404).json({ error: "협력사를 찾을 수 없습니다." });
+
+      const existing = await getAttendanceSession(sessionId);
+      if (!existing || existing.companyId !== companyId) {
+        return res.status(404).json({ error: "출석 세션을 찾을 수 없습니다." });
+      }
+
+      const patch = {};
+      if (req.body?.sessionDate !== undefined) {
+        const nextDate = String(req.body.sessionDate || "").trim();
+        if (!isIsoDate(nextDate)) {
+          return res.status(400).json({ error: "올바른 출석 일자(YYYY-MM-DD)를 입력해 주세요." });
+        }
+        patch.sessionDate = nextDate;
+      }
+      if (req.body?.weekNumber !== undefined) {
+        const nextWeek = Number(req.body.weekNumber);
+        if (!Number.isInteger(nextWeek) || nextWeek < 1) {
+          return res.status(400).json({ error: "주차는 1 이상의 정수여야 합니다." });
+        }
+        patch.weekNumber = nextWeek;
+      }
+      if (req.body?.title !== undefined) {
+        const nextTitle = String(req.body.title || "").trim();
+        if (!nextTitle) return res.status(400).json({ error: "회차명을 입력해 주세요." });
+        patch.title = nextTitle;
+      }
+      if (req.body?.useCode !== undefined || req.body?.checkinCode !== undefined) {
+        const useCode =
+          req.body?.useCode !== undefined
+            ? Boolean(req.body.useCode)
+            : Boolean(String(req.body?.checkinCode || "").trim());
+        const parsedCode = parseCheckinCode(
+          useCode ? (req.body?.checkinCode ?? existing.checkinCode) : "",
+          { useCode }
+        );
+        if (!parsedCode.ok) {
+          return res.status(400).json({ error: parsedCode.error });
+        }
+        patch.checkinCode = parsedCode.code;
+      }
+      if (req.body?.status !== undefined) {
+        const nextStatus = normalizeSessionStatus(req.body.status);
+        if (!nextStatus) {
+          return res.status(400).json({ error: "세션 상태는 open 또는 closed여야 합니다." });
+        }
+        patch.status = nextStatus;
+        if (nextStatus === "closed") {
+          patch.closedAt = new Date().toISOString();
+        } else {
+          patch.openedAt = new Date().toISOString();
+          patch.closedAt = null;
+        }
+      }
+
+      const updated = await updateAttendanceSession(sessionId, patch);
+      if (patch.status === "closed" && req.body?.markUncheckedAbsent) {
+        const { records: currentRecords } = await listAttendance(companyId);
+        const sessionRecords = currentRecords.filter((r) => r.sessionId === sessionId);
+        const recordedIds = new Set(sessionRecords.map((r) => r.participantId));
+        const targets = targetParticipantsForCompany(company, currentRecords).filter(
+          (p) => !recordedIds.has(p.id)
+        );
+        if (targets.length) {
+          await upsertAttendanceRecords(
+            targets.map((p) => ({
+              id: uid("att"),
+              sessionId,
+              companyId,
+              participantId: p.id,
+              status: "absent",
+              checkedInAt: null,
+              checkedByRole: "admin",
+              checkedByName: req.actor.name || "관리자",
+              note: "미체크 마감 결석"
+            }))
+          );
+        }
+      }
+
+      const { sessions, records } = await listAttendance(companyId);
+      res.json({
+        ok: true,
+        session: updated,
+        attendance: buildCompanyAttendance(company, sessions, records, req.actor)
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete("/companies/:companyId/attendance/sessions/:sessionId", async (req, res, next) => {
+    try {
+      if (!requireAdmin(req, res)) return;
+      const companyId = String(req.params.companyId || "");
+      const sessionId = String(req.params.sessionId || "");
+      const data = await readData();
+      const company = data.companies.find((c) => c.id === companyId);
+      if (!company) return res.status(404).json({ error: "협력사를 찾을 수 없습니다." });
+
+      const existing = await getAttendanceSession(sessionId);
+      if (!existing || existing.companyId !== companyId) {
+        return res.status(404).json({ error: "출석 세션을 찾을 수 없습니다." });
+      }
+      await deleteAttendanceSession(sessionId);
+      const { sessions, records } = await listAttendance(companyId);
+      res.json({
+        ok: true,
+        attendance: buildCompanyAttendance(company, sessions, records, req.actor)
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post("/companies/:companyId/attendance/sessions/:sessionId/checkin", async (req, res, next) => {
+    try {
+      const companyId = String(req.params.companyId || "");
+      const sessionId = String(req.params.sessionId || "");
+      const data = await readData();
+      const company = data.companies.find((c) => c.id === companyId);
+      if (!company) return res.status(404).json({ error: "협력사를 찾을 수 없습니다." });
+
+      const participant = resolveActorParticipant(company, req.actor);
+      if (!participant) {
+        return res.status(403).json({ error: "참여자로 등록된 계정만 본인 출석 체크를 할 수 있습니다." });
+      }
+
+      const session = await getAttendanceSession(sessionId);
+      if (!session || session.companyId !== companyId) {
+        return res.status(404).json({ error: "출석 세션을 찾을 수 없습니다." });
+      }
+      if (session.status !== "open") {
+        return res.status(409).json({ error: "마감된 출석 세션입니다. 관리자에게 문의해 주세요." });
+      }
+
+      const { records: currentRecords } = await listAttendance(companyId);
+      const existingRecord = currentRecords.find(
+        (r) => r.sessionId === sessionId && r.participantId === participant.id
+      );
+
+      if (existingRecord?.status === "present") {
+        const { sessions, records } = await listAttendance(companyId);
+        return res.json({
+          ok: true,
+          alreadyCheckedIn: true,
+          record: existingRecord,
+          attendance: buildCompanyAttendance(company, sessions, records, req.actor)
+        });
+      }
+
+      if (session.checkinCode) {
+        const submitted = String(req.body?.code ?? "").trim();
+        if (!submitted) {
+          return res.status(400).json({ error: "현장 인증코드 4자리를 입력해 주세요." });
+        }
+        if (submitted !== session.checkinCode) {
+          return res.status(400).json({ error: "현장 인증코드가 일치하지 않습니다." });
+        }
+      }
+
+      const [saved] = await upsertAttendanceRecords([
+        {
+          id: existingRecord?.id || uid("att"),
+          sessionId,
+          companyId,
+          participantId: participant.id,
+          status: "present",
+          checkedInAt: new Date().toISOString(),
+          checkedByRole: req.actor.role === "pmo" ? "pmo" : "participant",
+          checkedByName: participant.name,
+          note: existingRecord?.note || ""
+        }
+      ]);
+
+      const { sessions, records } = await listAttendance(companyId);
+      res.json({
+        ok: true,
+        alreadyCheckedIn: false,
+        record: saved,
+        attendance: buildCompanyAttendance(company, sessions, records, req.actor)
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put("/companies/:companyId/attendance/sessions/:sessionId/records/:participantId", async (req, res, next) => {
+    try {
+      if (!requireAdmin(req, res)) return;
+      const companyId = String(req.params.companyId || "");
+      const sessionId = String(req.params.sessionId || "");
+      const participantId = String(req.params.participantId || "");
+      const data = await readData();
+      const company = data.companies.find((c) => c.id === companyId);
+      if (!company) return res.status(404).json({ error: "협력사를 찾을 수 없습니다." });
+
+      const session = await getAttendanceSession(sessionId);
+      if (!session || session.companyId !== companyId) {
+        return res.status(404).json({ error: "출석 세션을 찾을 수 없습니다." });
+      }
+      const participant = (company.participants || []).find((p) => p.id === participantId);
+      if (!participant) {
+        return res.status(404).json({ error: "참여자를 찾을 수 없습니다." });
+      }
+
+      const status = normalizeAttendanceStatus(req.body?.status);
+      if (!status) {
+        return res.status(400).json({ error: "출석 상태는 출석(present) 또는 결석(absent)만 설정할 수 있습니다." });
+      }
+      const note = String(req.body?.note ?? "").trim().slice(0, 200);
+      const { records: currentRecords } = await listAttendance(companyId);
+      const existing = currentRecords.find(
+        (r) => r.sessionId === sessionId && r.participantId === participantId
+      );
+
+      const [saved] = await upsertAttendanceRecords([
+        {
+          id: existing?.id || uid("att"),
+          sessionId,
+          companyId,
+          participantId,
+          status,
+          checkedInAt:
+            status === "present"
+              ? existing?.checkedInAt || new Date().toISOString()
+              : null,
+          checkedByRole: "admin",
+          checkedByName: req.actor.name || "관리자",
+          note
+        }
+      ]);
+
+      const { sessions, records } = await listAttendance(companyId);
+      res.json({
+        ok: true,
+        record: saved,
+        attendance: buildCompanyAttendance(company, sessions, records, req.actor)
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put("/companies/:companyId/attendance/sessions/:sessionId/records", async (req, res, next) => {
+    try {
+      if (!requireAdmin(req, res)) return;
+      const companyId = String(req.params.companyId || "");
+      const sessionId = String(req.params.sessionId || "");
+      const data = await readData();
+      const company = data.companies.find((c) => c.id === companyId);
+      if (!company) return res.status(404).json({ error: "협력사를 찾을 수 없습니다." });
+
+      const session = await getAttendanceSession(sessionId);
+      if (!session || session.companyId !== companyId) {
+        return res.status(404).json({ error: "출석 세션을 찾을 수 없습니다." });
+      }
+
+      const status = normalizeAttendanceStatus(req.body?.status);
+      if (!status) {
+        return res.status(400).json({ error: "출석 상태는 출석(present) 또는 결석(absent)만 설정할 수 있습니다." });
+      }
+      const note = String(req.body?.note ?? "").trim().slice(0, 200);
+      const onlyUnchecked = Boolean(req.body?.onlyUnchecked);
+      const requestedIds = Array.isArray(req.body?.participantIds)
+        ? new Set(req.body.participantIds.map(String))
+        : null;
+
+      const { records: currentRecords } = await listAttendance(companyId);
+      const existingByParticipant = new Map(
+        currentRecords
+          .filter((r) => r.sessionId === sessionId)
+          .map((r) => [r.participantId, r])
+      );
+      const targets = targetParticipantsForCompany(company, currentRecords).filter((p) => {
+        if (requestedIds && !requestedIds.has(p.id)) return false;
+        if (onlyUnchecked && existingByParticipant.has(p.id)) return false;
+        return true;
+      });
+
+      const nowIso = new Date().toISOString();
+      if (targets.length) {
+        await upsertAttendanceRecords(
+          targets.map((p) => {
+            const existing = existingByParticipant.get(p.id);
+            return {
+              id: existing?.id || uid("att"),
+              sessionId,
+              companyId,
+              participantId: p.id,
+              status,
+              checkedInAt: status === "present" ? existing?.checkedInAt || nowIso : null,
+              checkedByRole: "admin",
+              checkedByName: req.actor.name || "관리자",
+              note: note || existing?.note || ""
+            };
+          })
+        );
+      }
+
+      const { sessions, records } = await listAttendance(companyId);
+      res.json({
+        ok: true,
+        updatedCount: targets.length,
+        attendance: buildCompanyAttendance(company, sessions, records, req.actor)
       });
     } catch (err) {
       next(err);

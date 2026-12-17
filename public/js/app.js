@@ -8,6 +8,9 @@
     auth: null,
     loginTab: "participant",
     view: "login",
+    companySection: "ops",
+    personalSection: "tasks",
+    navExpanded: { company: true, personal: true },
     selectedCompanyId: null,
     selectedParticipantId: null,
     selectedTaskId: null,
@@ -20,6 +23,11 @@
     form: {},
     companies: [],
     hubCompanies: [],
+    attendanceByCompany: {},
+    attendanceSummary: {},
+    attendanceFilterDept: "all",
+    attendanceFilterStatus: "all",
+    attendanceSearch: "",
     meta: {},
     baseline: null,
     lastLocalSaveAt: null
@@ -330,12 +338,24 @@
     }
   }
 
-  function setView(view) {
+  function setView(view, section = null) {
+    if (view === "attendance") {
+      view = "personal";
+      section = "attendance";
+    }
     if (view === "admin" && !isAdmin()) {
       toast("관리자 권한이 필요한 화면입니다.");
       return;
     }
-    if (view === 'personal') {
+    if (view === "company") {
+      if (section === "ops" || section === "tasks") state.companySection = section;
+      state.navExpanded.company = true;
+    }
+    if (view === "personal") {
+      if (section === "tasks" || section === "report" || section === "attendance") {
+        state.personalSection = section;
+      }
+      state.navExpanded.personal = true;
       const own=currentCompany()?.participants.find(p => p.id === state.auth?.participantId);
       if (!isAdmin() && state.auth?.participantId && (!isPmo() || own?.tasks?.length)) state.selectedParticipantId = state.auth.participantId;
       lockToOwnParticipant();
@@ -343,6 +363,11 @@
     state.view = view;
     render();
     maybeShowParticipantUpdatePopup();
+    if (["admin", "company", "personal"].includes(view)) {
+      refreshAttendanceData().then((updated) => {
+        if (updated && state.view === view) render();
+      });
+    }
   }
 
   function maybeShowParticipantUpdatePopup() {
@@ -459,13 +484,29 @@
     `;
   }
 
+  function currentPageTitle() {
+    if (state.view === "admin") return "관리자 대시보드";
+    if (state.view === "company") {
+      return state.companySection === "tasks"
+        ? "협력사 허브 · 과제별 진척현황"
+        : "협력사 허브 · 협력사 운영 현황";
+    }
+    if (state.view === "personal") {
+      if (state.personalSection === "report") return "개인 대시보드 · 주간 보고";
+      if (state.personalSection === "attendance") return "개인 대시보드 · 출석 관리";
+      return "개인 대시보드 · 과제 진척 현황";
+    }
+    return "AI 프로젝트 통합 대시보드";
+  }
+
   function renderShell() {
-    const titleMap = {
-      admin: "관리자 대시보드",
-      company: "협력사 허브",
-      personal: "개인 대시보드"
-    };
     const myCompany = currentCompany();
+    const att = currentAttendance(myCompany?.id);
+    const pendingCheckinCount = att?.permissions?.canCheckIn
+      ? (att.openSessions || []).filter((s) => s.myStatus !== "present").length
+      : 0;
+    const companyOpen = Boolean(state.navExpanded?.company);
+    const personalOpen = Boolean(state.navExpanded?.personal);
     app.innerHTML = `
       <div class="shell">
         <aside class="sidebar">
@@ -476,14 +517,36 @@
               <div class="side-sub">${isAdmin() ? "관리자 모드" : isPmo() ? "PMO 모드" : "참여자 모드"}</div>
             </div>
           </div>
-          <nav class="nav">
+          <nav class="nav nav-tree" aria-label="주 메뉴">
             ${
               isAdmin()
                 ? `<button class="nav-btn ${state.view === "admin" ? "active" : ""}" data-action="nav" data-view="admin">전체 현황</button>`
                 : ""
             }
-            <button class="nav-btn ${state.view === "company" ? "active" : ""}" data-action="nav" data-view="company">협력사 허브</button>
-            <button class="nav-btn ${state.view === "personal" ? "active" : ""}" data-action="nav" data-view="personal">개인 대시보드</button>
+            <div class="nav-group ${state.view === "company" ? "is-current" : ""} ${companyOpen ? "is-open" : ""}">
+              <button type="button" class="nav-btn nav-parent ${state.view === "company" ? "active" : ""}" data-action="toggle-nav-group" data-group="company" aria-expanded="${companyOpen}">
+                <span>협력사 허브</span>
+                <span class="nav-caret" aria-hidden="true">${companyOpen ? "▾" : "▸"}</span>
+              </button>
+              <div class="nav-children ${companyOpen ? "" : "hidden"}">
+                <button type="button" class="nav-sub-btn ${state.view === "company" && state.companySection === "ops" ? "active" : ""}" data-action="nav" data-view="company" data-section="ops">협력사 운영 현황</button>
+                <button type="button" class="nav-sub-btn ${state.view === "company" && state.companySection === "tasks" ? "active" : ""}" data-action="nav" data-view="company" data-section="tasks">과제별 진척현황</button>
+              </div>
+            </div>
+            <div class="nav-group ${state.view === "personal" ? "is-current" : ""} ${personalOpen ? "is-open" : ""}">
+              <button type="button" class="nav-btn nav-parent ${state.view === "personal" ? "active" : ""}" data-action="toggle-nav-group" data-group="personal" aria-expanded="${personalOpen}">
+                <span>개인 대시보드</span>
+                <span class="nav-caret" aria-hidden="true">${personalOpen ? "▾" : "▸"}</span>
+              </button>
+              <div class="nav-children ${personalOpen ? "" : "hidden"}">
+                <button type="button" class="nav-sub-btn ${state.view === "personal" && state.personalSection === "attendance" ? "active" : ""}" data-action="nav" data-view="personal" data-section="attendance">
+                  <span>출석 관리</span>
+                  ${pendingCheckinCount ? `<span class="nav-pill">${pendingCheckinCount}</span>` : ""}
+                </button>
+                <button type="button" class="nav-sub-btn ${state.view === "personal" && state.personalSection === "tasks" ? "active" : ""}" data-action="nav" data-view="personal" data-section="tasks">과제 진척 현황</button>
+                <button type="button" class="nav-sub-btn ${state.view === "personal" && state.personalSection === "report" ? "active" : ""}" data-action="nav" data-view="personal" data-section="report">주간 보고</button>
+              </div>
+            </div>
           </nav>
           ${
             isAdmin()
@@ -512,7 +575,7 @@
         <main class="main">
           <header class="topbar">
             <div>
-              <h2>${titleMap[state.view]}</h2>
+              <h2>${currentPageTitle()}</h2>
               <p>${renderSubtitle()}</p>
             </div>
             <div class="top-actions">${renderTopActions()}</div>
@@ -530,9 +593,25 @@
 
   function renderSubtitle() {
     const company = currentCompany();
-    if (state.view === "admin") return "협력사별 일정, 전체 참여자, 정체 상태를 한 번에 확인합니다.";
-    if (state.view === "company") return `${company?.name || "협력사 없음"}의 참여 현황과 공지·운영 체크입니다.`;
-    return "과제 진척도, 금주 요약, 차주 계획, 강사 피드백을 관리합니다.";
+    if (state.view === "admin") return "협력사별 일정, 전체 참여자, 출석률, 정체 상태를 한 번에 확인합니다.";
+    if (state.view === "company") {
+      if (state.companySection === "tasks") {
+        return `${company?.name || "협력사 없음"}의 참여자별 과제 진척도와 주간보고·피드백 현황입니다.`;
+      }
+      return `${company?.name || "협력사 없음"}의 운영 요약, PMO, 공지사항, 운영 체크입니다.`;
+    }
+    if (state.view === "personal") {
+      if (state.personalSection === "attendance") {
+        if (isAdmin()) return `${company?.name || "협력사"}의 출석 회차 개설·인증코드 관리 및 참여자 출석 현황입니다.`;
+        if (isPmo()) return `${company?.name || "협력사"}의 참여자 출석 현황 조회 및 CSV 다운로드 전용 화면입니다.`;
+        return "진행 중인 출석 회차 체크인과 본인의 출석 이력을 확인합니다.";
+      }
+      if (state.personalSection === "report") {
+        return "주차별 과제 진척도, 금주 진전, 진행 상세, 이슈, 차주 계획 및 강사 피드백을 관리합니다.";
+      }
+      return "참여자별 과제 목록, 일정 달성율, 기대 진척도와 과제 상세를 관리합니다.";
+    }
+    return "";
   }
 
   function renderTopActions() {
@@ -548,11 +627,29 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
       `;
     }
     if (state.view === "personal") {
+      if (state.personalSection === "attendance") {
+        const company = currentCompany();
+        if (!company) return "";
+        if (isAdmin()) {
+          return `
+            <button class="btn primary" data-action="open-add-attendance-session">회차 개설</button>
+            <button class="btn ghost" data-action="export-attendance-csv">CSV 다운로드</button>
+            <button class="btn ghost" data-action="refresh-attendance">업데이트</button>
+          `;
+        }
+        if (isPmo()) {
+          return `
+            <button class="btn primary" data-action="export-attendance-csv">CSV 다운로드</button>
+            <button class="btn ghost" data-action="refresh-attendance">업데이트</button>
+          `;
+        }
+        return `<button class="btn ghost" data-action="refresh-attendance">업데이트</button>`;
+      }
       const hint =
         '<p class="timeout-hint">' +
         '<span class="timeout-hint-line">입력 후에는 저장해 주세요</span>' +
         "</p>";
-      if (isAdmin()) {
+      if (state.personalSection === "report" && isAdmin()) {
         return `${hint}<button class="btn primary" data-action="save-feedback">피드백 저장</button>`;
       }
       return hint;
@@ -619,6 +716,11 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
               const c = ensureCompanyFields(company);
               const participantCount = countedParticipants(c).length;
               const taskCount = (c.participants || []).reduce((sum, p) => sum + (p.tasks || []).length, 0);
+              const attSum = state.attendanceSummary[c.id] || state.attendanceByCompany[c.id]?.summary || null;
+              const attRateHtml =
+                attSum && attSum.rate !== null && attSum.rate !== undefined
+                  ? `<span class="status-text ${attendanceRateClass(attSum.rate)}">${attSum.rate}%</span> <span class="person-meta">(${attSum.sessionCount || 0}회)</span>`
+                  : "-";
               return `
             <div class="schedule-box">
               <strong>${escapeHtml(c.name)}</strong>
@@ -631,9 +733,11 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
                 ${renderPmoLines(c)}
                 <div class="date-row participant-count-row"><span>참여자수</span><b>${participantCount}명</b></div>
                 <div class="date-row participant-count-row"><span>과제수</span><b>${taskCount}건</b></div>
+                <div class="date-row participant-count-row"><span>출석률</span><b>${attRateHtml}</b></div>
               </div>
               <div class="schedule-actions">
                 <button class="btn ghost small" data-action="open-schedule" data-company="${c.id}">일정/PMO 편집</button>
+                <button class="btn ghost small" data-action="open-company-attendance" data-company="${c.id}">출석 관리</button>
                 <button class="btn ghost small" data-action="request-participant-update" data-company="${c.id}">참여자 업데이트</button>
                 <button class="btn ghost small" data-action="open-add-notice" data-company="${c.id}">공지 등록</button>
                 <button class="btn ghost small danger" data-action="delete-company" data-company="${c.id}">협력사 삭제</button>
@@ -724,15 +828,17 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
   }
 
   function renderOpsCheckPanel(company) {
-    const checks = collectOpsChecks(company);
+    const attendanceAlerts = currentAttendance(company?.id)?.consecutiveAbsentAlerts || [];
+    const checks = collectOpsChecks(company, attendanceAlerts);
+    const uniqueCount = new Set(checks.map((row) => row.participant.id)).size;
     return `
       <div class="card card-pad" style="background:#fafbff">
         <div class="section-title">
           <div>
             <h3>운영 체크</h3>
-            <p>우선순위: 정체 → 기한초과 → 과제미등록 → 보고미작성 → 일정주의</p>
+            <p>우선순위: 정체 → 기한초과·연속결석 → 과제미등록 → 보고미작성 → 일정주의</p>
           </div>
-          <span class="badge ${checks.length ? "prio-1" : "green"}">${checks.length}명</span>
+          <span class="badge ${checks.length ? "prio-1" : "green"}">${uniqueCount}명</span>
         </div>
         ${
           checks.length
@@ -743,7 +849,7 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
               <tbody>
                 ${checks
                   .map(
-                    ({ participant, schedule, priority, label }) => `
+                    ({ participant, schedule, code, priority, label, consecutiveAbsences }) => `
                   <tr>
                     <td>P${priority}</td>
                     <td><span class="badge prio-${priority}">${escapeHtml(label)}</span></td>
@@ -752,9 +858,11 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
                     <td>${schedule.actual}%</td>
                     <td>${schedule.reason === "no-tasks" || schedule.reason === "no-schedule" ? "-" : `${schedule.target}%`}</td>
                     <td>${
-                      schedule.reason === "stalled" || schedule.reason === "watch"
-                        ? `<span class="badge ${schedule.reason === "stalled" ? "prio-1" : "blue"}">${schedule.diff}%p</span>`
-                        : "-"
+                      code === "consecutive-absence"
+                        ? `<span class="badge prio-2">${consecutiveAbsences}회 연속</span>`
+                        : schedule.reason === "stalled" || schedule.reason === "watch"
+                          ? `<span class="badge ${schedule.reason === "stalled" ? "prio-1" : "blue"}">${schedule.diff}%p</span>`
+                          : "-"
                     }</td>
                   </tr>
                 `
@@ -870,18 +978,33 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
     `;
   }
 
-  function renderCompanyHub() {
-    const company = state.auth?.role === 'participant' ? (state.hubCompanies.find(c => c.id === state.auth.companyId) || currentCompany()) : currentCompany();
-    if (!company) return '<div class="empty">등록된 협력사가 없습니다. 협력사를 추가해 프로젝트를 시작하세요.</div>';
+  function renderCompanyOpsSection(company) {
     const visibleParticipants = countedParticipants(company);
-    const taskRows = taskRowsForCompany(company, visibleParticipants);
     const participantCount = visibleParticipants.length;
     const taskCount = company.participants.reduce((sum, participant) => sum + participant.tasks.length, 0);
     const overallProgressAvg = companyAvg(company);
     const scheduleGoalAvg = companyAchievementAvg(company);
+    const hubAttendance = currentAttendance(company.id);
+    const pendingOpenSessions =
+      hubAttendance?.permissions?.canCheckIn
+        ? (hubAttendance.openSessions || []).filter((s) => s.myStatus !== "present")
+        : [];
 
     return `
-      <div class="grid two-col">
+      ${
+        pendingOpenSessions.length
+          ? `<div class="attendance-hub-banner">
+              <div>
+                <strong>진행 중인 출석 회차가 있습니다 (${pendingOpenSessions.length}건)</strong>
+                <div class="helper">${pendingOpenSessions
+                  .map((s) => `${s.weekNumber}주차 ${escapeHtml(s.title)} (${escapeHtml(s.sessionDate)})`)
+                  .join(" · ")}</div>
+              </div>
+              <button class="btn primary small" data-action="nav" data-view="personal" data-section="attendance">출석 관리에서 체크인</button>
+            </div>`
+          : ""
+      }
+      <div class="grid ops-two-col">
         <div class="grid">
           <div class="card card-pad">
             <div class="section-title">
@@ -898,57 +1021,96 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
             </div>
           </div>
           ${renderPmoPanel(company)}
+        </div>
+        <div class="grid">
           ${renderNoticesPanel(company)}
           ${renderOpsCheckPanel(company)}
         </div>
-        <div class="card card-pad">
-          <div class="section-title">
-            <div>
-              <h3>과제별 진척현황</h3>
-              <p>참여자 정보와 과제 진척도를 함께 확인합니다.</p>
-            </div>
-            <span class="badge blue">${taskRows.length}건</span>
-          </div>
-          <div class="task-progress-list">
-            ${
-              taskRows.length
-                ? taskRows
-                    .map(({ company: c, participant, task }) => {
-                      const sched = scheduleStatus(c, participant);
-                      const report = taskReportForWeek(task, currentWeekNumber(c));
-                      const reportDone = Boolean(report?.reportCompleted);
-                      const reportLabel = isTaskCompleted(task) ? "완료 · 주간보고 대상 제외" : reportDone ? "주간보고 작성완료" : "주간보고 미작성";
-                      const reportCls = isTaskCompleted(task) || reportDone ? "green" : "red";
-                      const feedbackDone = Boolean(report?.hasInstructorFeedback);
-                      const canOpenDetail = canViewParticipant(participant);
-                      return `
-              <div class="task-progress-card ${participant.id === state.auth?.participantId ? "mine" : ""}">
-                <div class="person-row">
-                  <div>
-                    <div class="person-name">${escapeHtml(task?.name || "과제 없음")} ${task ? `<span class="badge gray">${escapeHtml(ensureTaskFields(task).difficulty)}</span>` : ""}</div>
-                    <div class="person-meta">${escapeHtml(participant.name)} · ${escapeHtml(participant.dept)} · ${escapeHtml(participant.email)}</div>
-                  </div>
-                  <span class="badge ${sched.cls}">${sched.label}</span>
-                </div>
-                ${task ? renderProgress(Number(task.progress || 0), sched.cls) : renderProgress(0, sched.cls)}
-                <div class="person-row">
-                  <span class="helper"><span class="status-text ${reportCls}">${reportLabel}</span> · 강사 피드백 ${feedbackDone ? "작성" : "미작성"}</span>
-                  ${
-                    canOpenDetail
-                      ? `<button class="btn ghost small" data-action="view-person" data-company="${c.id}" data-participant="${participant.id}" data-task="${task?.id || ""}">상세보기</button>`
-                      : '<span class="helper">본인 과제만 상세 열람</span>'
-                  }
-                </div>
-              </div>
-            `;
-                    })
-                    .join("")
-                : '<div class="empty">아직 참여자가 없습니다. 참여자 등록 버튼으로 명단을 추가하세요.</div>'
-            }
-          </div>
-        </div>
       </div>
     `;
+  }
+
+  function renderCompanyTasksSection(company) {
+    const visibleParticipants = countedParticipants(company);
+    const taskRows = taskRowsForCompany(company, visibleParticipants);
+    return `
+      <div class="card card-pad">
+        <div class="section-title">
+          <div>
+            <h3>과제별 진척현황</h3>
+            <p>참여자 정보와 과제 진척도를 한눈에 확인합니다.</p>
+          </div>
+          <span class="badge blue">${taskRows.length}건</span>
+        </div>
+        ${
+          taskRows.length
+            ? `<div class="table-scroll">
+                <table class="hub-task-table">
+                  <thead>
+                    <tr>
+                      <th>과제명</th>
+                      <th>참여자</th>
+                      <th>부서</th>
+                      <th>진척도</th>
+                      <th>일정 상태</th>
+                      <th>주간보고 · 피드백</th>
+                      <th>상세</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${taskRows
+                      .map(({ company: c, participant, task }) => {
+                        const sched = scheduleStatus(c, participant);
+                        const report = taskReportForWeek(task, currentWeekNumber(c));
+                        const reportDone = Boolean(report?.reportCompleted);
+                        const reportLabel = isTaskCompleted(task) ? "완료 · 주간보고 대상 제외" : reportDone ? "주간보고 작성완료" : "주간보고 미작성";
+                        const reportCls = isTaskCompleted(task) || reportDone ? "green" : "red";
+                        const feedbackDone = Boolean(report?.hasInstructorFeedback);
+                        const canOpenDetail = canViewParticipant(participant);
+                        const isOwn = participant.id === state.auth?.participantId;
+                        return `
+                      <tr class="hub-task-row ${isOwn ? "mine" : ""}">
+                        <td>
+                          <div class="hub-task-name-cell">
+                            <strong>${escapeHtml(task?.name || "과제 없음")}</strong>
+                            ${task ? `<span class="badge gray">${escapeHtml(ensureTaskFields(task).difficulty)}</span>` : ""}
+                          </div>
+                        </td>
+                        <td>
+                          <strong>${escapeHtml(participant.name)}</strong>
+                          <div class="person-meta">${escapeHtml(participant.email)}</div>
+                        </td>
+                        <td>${escapeHtml(participant.dept || "-")}</td>
+                        <td>${task ? renderProgress(Number(task.progress || 0), sched.cls) : renderProgress(0, sched.cls)}</td>
+                        <td><span class="badge ${sched.cls}">${sched.label}</span></td>
+                        <td class="hub-task-report-cell">
+                          <span class="status-text ${reportCls}">${reportLabel}</span>
+                          <span class="helper"> · 강사 피드백 ${feedbackDone ? "작성" : "미작성"}</span>
+                        </td>
+                        <td class="hub-task-action-cell">
+                          ${
+                            canOpenDetail
+                              ? `<button class="btn ghost small" data-action="view-person" data-company="${c.id}" data-participant="${participant.id}" data-task="${task?.id || ""}">상세보기</button>`
+                              : '<span class="helper">본인 과제만 상세 열람</span>'
+                          }
+                        </td>
+                      </tr>`;
+                      })
+                      .join("")}
+                  </tbody>
+                </table>
+              </div>`
+            : '<div class="empty">아직 참여자가 없습니다. 참여자 등록 버튼으로 명단을 추가하세요.</div>'
+        }
+      </div>
+    `;
+  }
+
+  function renderCompanyHub() {
+    const company = state.auth?.role === 'participant' ? (state.hubCompanies.find(c => c.id === state.auth.companyId) || currentCompany()) : currentCompany();
+    if (!company) return '<div class="empty">등록된 협력사가 없습니다. 협력사를 추가해 프로젝트를 시작하세요.</div>';
+    if (state.companySection === "tasks") return renderCompanyTasksSection(company);
+    return renderCompanyOpsSection(company);
   }
 
   function personalParticipants(company) {
@@ -962,7 +1124,7 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
       <div class="card card-pad">
         <div class="section-title">
           <div>
-            <h3>참여자 전체 현황</h3>
+            <h3>전체 현황</h3>
             <p>${escapeHtml(company.name)} 참여자 ${rows.length}명 — 선택하면 아래에서 상세를 확인합니다.</p>
           </div>
         </div>
@@ -999,8 +1161,367 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
     `;
   }
 
+  function renderAttendanceCheckinRow(companyId, session, inputPrefix = "personal") {
+    const done = session.myStatus === "present";
+    const inputId = `checkin-code-${inputPrefix}-${session.id}`;
+    return `
+      <div class="attendance-checkin-item ${done ? "is-done" : "is-open"}">
+        <div>
+          <strong>${escapeHtml(session.title || `${session.weekNumber}주차 컨설팅`)}</strong>
+          <div class="person-meta">${session.weekNumber}주차 · ${escapeHtml(session.sessionDate)} ${session.requiresCode ? '· <span class="badge blue">현장코드 4자리</span>' : '· <span class="badge gray">1클릭 출석</span>'}</div>
+        </div>
+        <div class="attendance-checkin-controls">
+          ${
+            done
+              ? `<span class="badge green">✓ 출석 완료</span><span class="person-meta">${formatDateTime(session.myCheckedInAt)}</span>`
+              : `${
+                  session.requiresCode
+                    ? `<input id="${inputId}" class="checkin-code-input" type="text" inputmode="numeric" maxlength="4" placeholder="코드 4자리" autocomplete="off" />`
+                    : ""
+                }<button class="btn primary small" data-action="attendance-checkin" data-company="${companyId}" data-session="${session.id}" ${session.requiresCode ? `data-code-input="${inputId}"` : ""}>출석 체크</button>`
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  function renderAttendanceView() {
+    const company = currentCompany();
+    if (!company) return '<div class="empty">선택된 협력사가 없습니다.</div>';
+    const att = currentAttendance(company.id);
+    if (!att) {
+      return '<div class="card card-pad"><div class="empty">출석 데이터를 불러오는 중입니다...</div></div>';
+    }
+
+    if (!isAdmin() && !isPmo()) {
+      const own = att.participants[0] || null;
+      const summary = att.summary || {};
+      const sessionsDesc = [...(att.sessions || [])].reverse();
+      return `
+        <div class="grid" style="gap:16px">
+          <div class="grid stats">
+            ${renderStat("내 출석률", own && own.rate !== null ? `${own.rate}%` : "-", `총 ${summary.sessionCount || 0}회차 기준`)}
+            ${renderStat("출석", `${own?.presentCount || 0}회`, "정상 출석 완료")}
+            ${renderStat("결석", `${own?.absentCount || 0}회`, own?.consecutiveAbsences >= 2 ? `최근 ${own.consecutiveAbsences}회 연속 결석` : "확정 결석")}
+            ${renderStat("진행 중 회차", `${summary.openSessionCount || 0}건`, "체크인 가능 회차")}
+          </div>
+
+          <div class="card card-pad attendance-checkin-card">
+            <div class="section-title">
+              <div>
+                <h3>진행 중인 출석 체크</h3>
+                <p>현장 인증코드가 설정된 회차는 4자리 코드를 입력한 뒤 출석 체크를 눌러 주세요.</p>
+              </div>
+            </div>
+            ${
+              (att.openSessions || []).length
+                ? `<div class="attendance-checkin-list">
+                    ${att.openSessions.map((session) => renderAttendanceCheckinRow(company.id, session, "view")).join("")}
+                  </div>`
+                : '<div class="empty">현재 진행 중인 출석 회차가 없습니다.</div>'
+            }
+          </div>
+
+          <div class="card card-pad">
+            <div class="section-title">
+              <div>
+                <h3>내 출석 이력</h3>
+                <p>${escapeHtml(company.name)}의 회차별 본인 출결 기록입니다.</p>
+              </div>
+            </div>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>주차</th>
+                    <th>일자</th>
+                    <th>회차명</th>
+                    <th>회차 상태</th>
+                    <th>출결</th>
+                    <th>체크인 시각</th>
+                    <th>비고</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${
+                    sessionsDesc.length
+                      ? sessionsDesc
+                          .map((session) => {
+                            const cell = own?.cells?.[session.id] || { status: session.status === "closed" ? "absent" : "pending" };
+                            const meta = attendanceStatusMeta(cell.status);
+                            return `
+                      <tr>
+                        <td>${session.weekNumber}주차</td>
+                        <td>${escapeHtml(session.sessionDate)}</td>
+                        <td><strong>${escapeHtml(session.title)}</strong></td>
+                        <td><span class="badge ${session.status === "open" ? "green" : "gray"}">${session.status === "open" ? "진행 중" : "마감"}</span></td>
+                        <td><span class="badge ${meta.cls}">${meta.label}</span></td>
+                        <td>${formatDateTime(cell.checkedInAt)}</td>
+                        <td>${cell.note ? escapeHtml(cell.note) : '<span class="helper">-</span>'}</td>
+                      </tr>`;
+                          })
+                          .join("")
+                      : '<tr><td colspan="7"><div class="empty">개설된 출석 회차가 없습니다.</div></td></tr>'
+                  }
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    const canManage = Boolean(att.permissions?.canManage);
+    const summary = att.summary || {};
+    const sessions = att.sessions || [];
+    const sessionsNewestFirst = [...sessions].reverse();
+    const participants = att.participants || [];
+    const depts = [...new Set(participants.map((p) => p.dept).filter(Boolean))].sort();
+    if (state.attendanceFilterDept !== "all" && !depts.includes(state.attendanceFilterDept)) {
+      state.attendanceFilterDept = "all";
+    }
+
+    const filteredRows = participants.filter((row) => {
+      const text = `${row.name} ${row.dept} ${row.email}`.toLowerCase();
+      const bySearch = text.includes((state.attendanceSearch || "").toLowerCase());
+      const byDept = state.attendanceFilterDept === "all" || row.dept === state.attendanceFilterDept;
+      const byStatus =
+        state.attendanceFilterStatus === "all" ||
+        (state.attendanceFilterStatus === "absent" && row.absentCount > 0) ||
+        (state.attendanceFilterStatus === "consecutive" && row.consecutiveAbsences >= 2);
+      return bySearch && byDept && byStatus;
+    });
+
+    const latest = summary.latestSession;
+    const pmoSelfOpenSessions =
+      !canManage && att.permissions?.canCheckIn ? att.openSessions || [] : [];
+
+    return `
+      <div class="grid" style="gap:16px">
+        <div class="grid stats">
+          ${renderStat("누적 출석률", summary.rate !== null && summary.rate !== undefined ? `${summary.rate}%` : "-", `전체 ${summary.sessionCount || 0}회차 · 대상 ${summary.targetCount || 0}명`)}
+          ${renderStat("최근 회차 출석", latest ? `${latest.presentCount} / ${latest.targetCount}명` : "-", latest ? `${latest.weekNumber}주차 ${escapeHtml(latest.title)} (${escapeHtml(latest.sessionDate)})` : "개설된 회차 없음")}
+          ${renderStat("진행 중 회차", `${summary.openSessionCount || 0}건`, `마감 ${summary.closedSessionCount || 0}건`)}
+          ${renderStat("연속 결석 주의", `${summary.consecutiveAbsentCount || 0}명`, "2회 이상 연속 결석")}
+        </div>
+
+        ${
+          pmoSelfOpenSessions.length
+            ? `<div class="card card-pad attendance-checkin-card">
+                <div class="section-title">
+                  <div>
+                    <h3>본인 출석 체크</h3>
+                    <p>참여자로 등록된 PMO 계정은 진행 중인 회차에 본인 출석을 체크할 수 있습니다.</p>
+                  </div>
+                </div>
+                <div class="attendance-checkin-list">
+                  ${pmoSelfOpenSessions.map((session) => renderAttendanceCheckinRow(company.id, session, "pmo")).join("")}
+                </div>
+              </div>`
+            : ""
+        }
+
+        <div class="card card-pad">
+          <div class="section-title">
+            <div>
+              <h3>출석 회차 목록</h3>
+              <p>${
+                canManage
+                  ? "회차를 개설하면 참여자 개인 대시보드와 출석 관리 화면에 출석 체크가 열립니다."
+                  : "협력사 PMO는 소속 협력사 출석 현황 조회 및 CSV 다운로드 전용 권한입니다."
+              }</p>
+            </div>
+            ${canManage ? '<button class="btn primary small" data-action="open-add-attendance-session">+ 회차 개설</button>' : '<span class="badge blue">조회·CSV 전용</span>'}
+          </div>
+          ${
+            sessionsNewestFirst.length
+              ? `<div class="attendance-session-grid">
+                  ${sessionsNewestFirst
+                    .map((session) => {
+                      const s = session.summary || { presentCount: 0, absentCount: 0, pendingCount: 0, targetCount: 0, rate: null };
+                      const open = session.status === "open";
+                      return `
+                    <div class="attendance-session-card ${open ? "is-open" : ""}">
+                      <div class="attendance-session-head">
+                        <div>
+                          <strong>${escapeHtml(session.title)}</strong>
+                          <div class="attendance-session-meta">
+                            <span>${session.weekNumber}주차</span>
+                            <span>·</span>
+                            <span>${escapeHtml(session.sessionDate)}</span>
+                          </div>
+                        </div>
+                        <span class="badge ${open ? "green" : "gray"}">${open ? "진행 중" : "마감"}</span>
+                      </div>
+                      <div class="attendance-session-meta">
+                        ${
+                          session.requiresCode
+                            ? canManage
+                              ? `<span class="badge blue">인증코드 ${escapeHtml(session.checkinCode)}</span>`
+                              : '<span class="badge blue">현장코드 사용</span>'
+                            : '<span class="badge gray">1클릭 출석</span>'
+                        }
+                        <span>출석 <b>${s.presentCount}</b> / ${s.targetCount}명</span>
+                        <span>· 결석 <b>${s.absentCount}</b></span>
+                        ${s.pendingCount ? `<span>· 미체크 <b>${s.pendingCount}</b></span>` : ""}
+                      </div>
+                      ${
+                        canManage
+                          ? `<div class="attendance-session-actions">
+                              ${
+                                session.requiresCode
+                                  ? `<button class="btn ghost small" data-action="open-attendance-code" data-company="${company.id}" data-session="${session.id}">코드 크게 보기</button>`
+                                  : ""
+                              }
+                              <button class="btn ghost small" data-action="bulk-attendance" data-company="${company.id}" data-session="${session.id}" data-status="present" title="미체크 참여자를 모두 출석 처리합니다">미체크 일괄 출석</button>
+                              <button class="btn ghost small" data-action="toggle-attendance-session" data-company="${company.id}" data-session="${session.id}" data-next-status="${open ? "closed" : "open"}">${open ? "마감" : "다시 열기"}</button>
+                              <button class="btn ghost small" data-action="open-edit-attendance-session" data-company="${company.id}" data-session="${session.id}">편집</button>
+                              <button class="btn ghost small danger" data-action="delete-attendance-session" data-company="${company.id}" data-session="${session.id}">삭제</button>
+                            </div>`
+                          : ""
+                      }
+                    </div>`;
+                    })
+                    .join("")}
+                </div>`
+              : `<div class="empty">${
+                  canManage
+                    ? '아직 개설된 출석 회차가 없습니다. 상단의 "회차 개설" 버튼으로 첫 출석 회차를 열어 주세요.'
+                    : "아직 개설된 출석 회차가 없습니다."
+                }</div>`
+          }
+        </div>
+
+        <div class="card card-pad">
+          <div class="section-title">
+            <div>
+              <h3>참여자별 출석 현황</h3>
+              <p>${
+                canManage
+                  ? "셀을 클릭하면 출석/결석 상태와 사유 메모를 바로 정정할 수 있습니다."
+                  : "참여자별 누적 출석률과 회차별 출결 상태를 확인합니다."
+              }</p>
+            </div>
+            <span class="helper">${filteredRows.length}명 표시 중</span>
+          </div>
+
+          <div class="toolbar" style="margin-top:0">
+            <div class="filters">
+              <input id="attendance-search" placeholder="참여자, 부서, 이메일 검색" value="${escapeHtml(state.attendanceSearch)}" data-action="attendance-search" />
+              <select id="attendance-dept-filter" data-action="attendance-filter-dept">
+                <option value="all" ${state.attendanceFilterDept === "all" ? "selected" : ""}>전체 부서</option>
+                ${depts.map((d) => `<option value="${escapeHtml(d)}" ${state.attendanceFilterDept === d ? "selected" : ""}>${escapeHtml(d)}</option>`).join("")}
+              </select>
+              <select id="attendance-status-filter" data-action="attendance-filter-status">
+                <option value="all" ${state.attendanceFilterStatus === "all" ? "selected" : ""}>전체 참여자</option>
+                <option value="absent" ${state.attendanceFilterStatus === "absent" ? "selected" : ""}>결석 이력 있음</option>
+                <option value="consecutive" ${state.attendanceFilterStatus === "consecutive" ? "selected" : ""}>연속 결석 주의 (2회+)</option>
+              </select>
+            </div>
+            <button class="btn ghost small" data-action="export-attendance-csv">CSV 다운로드</button>
+          </div>
+
+          <div class="table-scroll">
+            <table class="attendance-matrix-table">
+              <thead>
+                <tr>
+                  <th>참여자</th>
+                  <th>부서</th>
+                  <th>출석률</th>
+                  <th>출석 / 결석</th>
+                  ${sessions
+                    .map(
+                      (s) => `
+                    <th class="att-col-session" title="${escapeHtml(s.title)} (${escapeHtml(s.sessionDate)})">
+                      <span class="att-session-th-title">${s.weekNumber}주차</span>
+                      <span class="att-session-th-date">${escapeHtml(String(s.sessionDate || "").slice(5))}</span>
+                    </th>`
+                    )
+                    .join("")}
+                </tr>
+              </thead>
+              <tbody>
+                ${
+                  filteredRows.length
+                    ? filteredRows
+                        .map((row) => {
+                          const rateCls = attendanceRateClass(row.rate);
+                          return `
+                      <tr>
+                        <td>
+                          <strong>${escapeHtml(row.name)}</strong>
+                          ${row.consecutiveAbsences >= 2 ? `<span class="badge prio-2" style="margin-left:6px">연속결석 ${row.consecutiveAbsences}회</span>` : ""}
+                          <br /><span class="person-meta">${escapeHtml(row.email)}</span>
+                        </td>
+                        <td>${escapeHtml(row.dept || "-")}</td>
+                        <td>${row.rate === null ? '<span class="helper">-</span>' : renderProgress(row.rate, rateCls)}</td>
+                        <td><span class="status-text green">${row.presentCount}</span> / <span class="status-text ${row.absentCount ? "red" : "gray"}">${row.absentCount}</span></td>
+                        ${sessions
+                          .map((s) => {
+                            const cell = row.cells[s.id] || { status: s.status === "closed" ? "absent" : "pending", note: "", checkedInAt: null };
+                            const meta = attendanceStatusMeta(cell.status);
+                            const tipParts = [meta.label];
+                            if (cell.checkedInAt) tipParts.push(`체크: ${formatDateTime(cell.checkedInAt)}`);
+                            if (cell.note) tipParts.push(`메모: ${cell.note}`);
+                            const tip = escapeHtml(tipParts.join(" · "));
+                            if (canManage) {
+                              return `<td class="att-col-session"><button type="button" class="att-cell-btn ${meta.cls}" data-action="open-attendance-record-modal" data-company="${company.id}" data-session="${s.id}" data-participant="${row.id}" title="${tip}">${meta.label}${cell.note ? '<span class="att-note-dot">*</span>' : ""}</button></td>`;
+                            }
+                            return `<td class="att-col-session"><span class="badge ${meta.cls}" title="${tip}">${meta.label}${cell.note ? '<span class="att-note-dot">*</span>' : ""}</span></td>`;
+                          })
+                          .join("")}
+                      </tr>`;
+                        })
+                        .join("")
+                    : `<tr><td colspan="${4 + sessions.length}"><div class="empty">표시할 참여자가 없습니다.</div></td></tr>`
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPersonalParticipantHeader(company, schedule, { viewingCurrent, canEditReport, week, showReportJump = false } = {}) {
+    return `
+      <div class="card card-pad">
+        <div class="section-title" style="margin-bottom:12px">
+          <div>
+            <h3>주차별 진척 현황</h3>
+            <p>${
+              viewingCurrent
+                ? canEditReport
+                  ? "이번 주 보고를 작성·수정할 수 있습니다. 과거 주차는 저장된 스냅샷을 조회합니다."
+                  : "이번 주 보고를 조회합니다. 과거 주차는 저장된 스냅샷을 조회합니다."
+                : `${week}주차는 읽기 전용입니다. 해당 주에 저장한 진척·보고만 표시됩니다.`
+            }</p>
+          </div>
+          <div class="attendance-checkin-controls">
+            <select id="report-week" data-action="change-report-week" aria-label="조회 주차" style="width:auto; min-width:150px">${weekOptionsHtml(company)}</select>
+            ${showReportJump ? '<button class="btn ghost small" data-action="nav" data-view="personal" data-section="report">주간 보고 작성</button>' : ""}
+          </div>
+        </div>
+        <div class="grid stats" style="grid-template-columns: repeat(3, 1fr)">
+          ${renderStat("전체 진척도", schedule.actual + "%")}
+          ${renderStat(
+            "일정 목표 달성율",
+            schedule.achievement === null ? "-" : schedule.achievement + "%"
+          )}
+          ${renderStat(
+            "일정 상태",
+            `<span class="status-text ${schedule.cls}">${schedule.label}</span>`
+          )}
+        </div>
+      </div>
+    `;
+  }
+
   function renderPersonalDashboard() {
     lockToOwnParticipant();
+    if (state.personalSection === "attendance") {
+      return renderAttendanceView();
+    }
     const company = currentCompany();
     if (!company) return '<div class="empty">선택된 협력사가 없습니다.</div>';
     const browseCompany = canBrowseCompany(company);
@@ -1040,122 +1561,28 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
       .map((item) => `<option value="${item.id}" ${task?.id === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`)
       .join("");
 
-    return `
-      <div class="grid" style="gap:16px">
-        ${renderAdminParticipantOverview(company, { canDelete: canManageHubParticipants(company) })}
-      <div class="grid detail-grid">
-        <div class="grid">
-          <div class="card card-pad">
-            <div class="person-row">
-              <div>
-                <h3 style="margin:0 0 6px">${escapeHtml(participant.name)}</h3>
-                <div class="person-meta">${escapeHtml(company.name)} · ${escapeHtml(participant.dept)} · ${escapeHtml(participant.email)}</div>
-              </div>
-              <span class="badge ${schedule.cls}">${schedule.label}</span>
-            </div>
-            <div class="field" style="margin-top:14px; margin-bottom:0">
-              <label for="report-week">조회 주차</label>
-              <select id="report-week" data-action="change-report-week">${weekOptionsHtml(company)}</select>
-              <p class="helper" style="margin-top:8px">
-                ${
-                  viewingCurrent
-                    ? canEditReport
-                      ? "이번 주 보고를 작성·수정할 수 있습니다. 과거 주차는 저장된 스냅샷을 조회합니다."
-                      : "이번 주 보고를 조회합니다. 과거 주차는 저장된 스냅샷을 조회합니다."
-                    : `${week}주차는 읽기 전용입니다. 해당 주에 저장한 진척·보고만 표시됩니다.`
-                }
-              </p>
-            </div>
-            <div class="grid stats" style="grid-template-columns: repeat(3, 1fr); margin-top:16px">
-              ${renderStat("전체 진척도", schedule.actual + "%")}
-              ${renderStat(
-                "일정 목표 달성율",
-                schedule.achievement === null ? "-" : schedule.achievement + "%"
-              )}
-              ${renderStat(
-                "일정 상태",
-                `<span class="status-text ${schedule.cls}">${schedule.label}</span>`
-              )}
-            </div>
-          </div>
-
-          <div class="card card-pad">
-            <div class="section-title">
-              <div>
-                <h3>과제 목록</h3>
-                <p>${
-                  viewingCurrent
-                    ? editable
-                      ? "과제 상세·일정 상태를 확인하고, 진척도는 주간 보고에서 수정합니다."
-                      : isAdmin()
-                        ? "참여자 과제는 열람·피드백만 가능합니다. 주간 보고 본문은 참여자만 수정합니다."
-                        : isPmo()
-                          ? "소속 협력사 과제는 열람만 가능합니다. 주간 보고 본문은 해당 참여자만 수정합니다."
-                          : "본인 과제만 수정·저장할 수 있습니다."
-                    : `${week}주차 기준 진척·작성 여부를 표시합니다.`
-                }</p>
-              </div>
-              ${canManageTasks ? `<button class="btn ghost small" data-action="open-add-task" data-company="${company.id}" data-participant="${participant.id}">과제 추가</button>` : ""}
-            </div>
-            ${
-              participant.tasks.length
-                ? participant.tasks
-                    .map((item) => {
-                      const t = ensureTaskFields(item);
-                      const isSelected = task?.id === t.id;
-                      const weekView = viewTaskReport(t, company);
-                      const isCompleted = weekView.reportCompleted;
-                      const taskDone = isTaskCompleted(weekView);
-                      const taskSched = taskScheduleStatus({ ...t, progress: weekView.progress }, company);
-                      const expected = taskSched.expected;
-                      const progressValue = weekView.missing && !viewingCurrent ? 0 : weekView.progress;
-                      return `
-                        <div class="task-row ${isSelected ? "selected" : ""}" data-action="open-task-detail" data-task="${t.id}" style="cursor:pointer">
-                          <div class="task-row-head">
-                            <strong class="task-row-title">${escapeHtml(t.name)}</strong>
-                            <span class="badge gray">${escapeHtml(t.difficulty)}</span>
-                            <span class="badge ${taskSched.cls} task-status-badge">${taskSched.label}</span>
-                            <div class="task-row-actions">
-                              <button class="btn small ${taskDone || isCompleted ? "ghost" : "primary"}" data-action="select-task" data-task="${t.id}" title="${taskDone ? "완료 과제의 기존 보고 조회" : "클릭 시 우측 주간보고 작성 폼으로 이동"}" style="${taskDone || isCompleted ? "border-color:#2e7d32; color:#2e7d32; background:#e8f5e9;" : ""}">
-                                ${
-                                  !viewingCurrent && weekView.missing
-                                    ? "해당 주 없음"
-                                    : taskDone
-                                      ? "완료 · 보고 조회"
-                                    : isCompleted
-                                      ? "✓ 작성완료"
-                                      : "미작성"
-                                }
-                              </button>
-                              ${
-                                canManageTasks
-                                  ? `<button class="btn ghost small danger" data-action="delete-task" data-company="${company.id}" data-participant="${participant.id}" data-task="${t.id}" title="과제 삭제">삭제</button>`
-                                  : ""
-                              }
-                            </div>
-                          </div>
-                          <div class="task-progress-wrap">
-                            ${renderProgress(Number(progressValue || 0), taskSched.cls)}
-                            <div class="progress-cell expected-progress">
-                              <div class="progress"><div class="bar gray" style="width:${expected === null ? 0 : expected}%"></div></div>
-                              <strong class="progress-value gray">${expected === null ? "기대-" : `기대 ${expected}%`}</strong>
-                            </div>
-                          </div>
-                        </div>
-                      `;
-                    })
-                    .join("")
-                : '<div class="empty">등록된 과제가 없습니다. 과제를 추가해 진척도를 관리하세요.</div>'
-            }
-          </div>
-        </div>
-
-        <aside class="grid">
+    if (state.personalSection === "report") {
+      const participantSelectHtml = browseCompany
+        ? `<select id="report-participant" data-action="change-report-participant" aria-label="참여자 선택" style="width:auto; min-width:160px">
+            ${visibleParticipants
+              .map(
+                (p) =>
+                  `<option value="${p.id}" ${p.id === participant.id ? "selected" : ""}>${escapeHtml(p.name)}${p.dept ? ` (${escapeHtml(p.dept)})` : ""}</option>`
+              )
+              .join("")}
+          </select>`
+        : "";
+      return `
+        <div class="grid" style="gap:16px">
           <div class="card card-pad">
             <div class="section-title weekly-report-header">
               <div class="weekly-report-heading">
                 <h3>주간 보고 · ${week}주차</h3>
-                ${canEditReport ? '<div class="weekly-report-actions"><button class="btn primary small" data-action="save-personal">저장</button><button class="btn ghost small danger" data-action="delete-personal-report">삭제</button></div>' : ""}
+                <div class="weekly-report-actions">
+                  ${participantSelectHtml}
+                  <select id="report-week" data-action="change-report-week" aria-label="조회 주차" style="width:auto; min-width:150px">${weekOptionsHtml(company)}</select>
+                  ${canEditReport ? '<button class="btn primary small" data-action="save-personal">저장</button><button class="btn ghost small danger" data-action="delete-personal-report">삭제</button>' : ""}
+                </div>
               </div>
               <p>${completedTask ? "완료된 과제는 주간보고 작성 대상에서 제외됩니다. 기존 보고를 조회할 수 있으며, 진척도를 100% 미만으로 변경하면 다시 작성할 수 있습니다." : viewingCurrent ? "과제를 선택한 뒤 금주 진전, 진행 상세, 이슈, 차주 계획을 작성합니다." : "선택한 주차에 저장된 스냅샷을 조회합니다."}</p>
             </div>
@@ -1168,15 +1595,17 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
                 <select id="report-task" data-action="change-report-task">${taskOptions}</select>
               </div>`
                   : `
-              <div class="field">
-                <label for="report-task">과제 선택</label>
-                <select id="report-task" data-action="change-report-task">${taskOptions}</select>
-              </div>
-              <div class="field">
-                <label for="report-progress">진척도 (%)</label>
-                <div class="report-progress-row">
-                  <input id="report-progress" type="range" min="0" max="100" value="${Number(reportView.progress || 0)}" class="range-${task ? taskScheduleClass(task, company) : "gray"}" ${canEditProgress ? "" : "disabled"} data-action="task-progress" data-participant="${participant.id}" data-task="${task?.id || ""}" />
-                  <strong id="report-progress-value" class="progress-value ${task ? taskScheduleClass(task, company) : "gray"}">${Number(reportView.progress || 0)}%</strong>
+              <div class="grid personal-report-top">
+                <div class="field">
+                  <label for="report-task">과제 선택</label>
+                  <select id="report-task" data-action="change-report-task">${taskOptions}</select>
+                </div>
+                <div class="field">
+                  <label for="report-progress">진척도 (%)</label>
+                  <div class="report-progress-row">
+                    <input id="report-progress" type="range" min="0" max="100" value="${Number(reportView.progress || 0)}" class="range-${task ? taskScheduleClass(task, company) : "gray"}" ${canEditProgress ? "" : "disabled"} data-action="task-progress" data-participant="${participant.id}" data-task="${task?.id || ""}" />
+                    <strong id="report-progress-value" class="progress-value ${task ? taskScheduleClass(task, company) : "gray"}">${Number(reportView.progress || 0)}%</strong>
+                  </div>
                 </div>
               </div>
               <div class="field">
@@ -1203,11 +1632,88 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
               ${reportView.instructorFeedback ? "" : '<p class="helper">선택한 주차에 등록된 컨설턴트 피드백이 없습니다.</p>'}
               <p class="helper">${viewingCurrent ? "마지막 저장 시각" : "해당 주 저장 시각"}: ${formatDateTime(reportView.savedAt || state.lastLocalSaveAt || state.meta?.lastSavedAt)}</p>
             `
-                : '<div class="empty">등록된 과제가 없습니다. 과제를 추가한 뒤 과제별 주간 보고를 작성하세요.</div>'
+                : '<div class="empty">등록된 과제가 없습니다. 과제 진척 현황에서 과제를 추가한 뒤 주간 보고를 작성하세요.</div>'
             }
           </div>
-        </aside>
-      </div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="grid" style="gap:16px">
+        ${renderAdminParticipantOverview(company, { canDelete: canManageHubParticipants(company) })}
+        ${renderPersonalParticipantHeader(company, schedule, { viewingCurrent, canEditReport, week, showReportJump: true })}
+        <div class="card card-pad">
+          <div class="section-title">
+            <div>
+              <h3>과제 목록</h3>
+              <p>${
+                viewingCurrent
+                  ? editable
+                    ? "과제 카드를 클릭하면 상세를 편집할 수 있고, 보고 상태 버튼을 누르면 주간 보고 화면으로 이동합니다."
+                    : isAdmin()
+                      ? "참여자 과제는 열람·피드백만 가능합니다. 주간 보고 본문은 참여자만 수정합니다."
+                      : isPmo()
+                        ? "소속 협력사 과제는 열람만 가능합니다. 주간 보고 본문은 해당 참여자만 수정합니다."
+                        : "본인 과제만 수정·저장할 수 있습니다."
+                  : `${week}주차 기준 진척·작성 여부를 표시합니다.`
+              }</p>
+            </div>
+            ${canManageTasks ? `<button class="btn ghost small" data-action="open-add-task" data-company="${company.id}" data-participant="${participant.id}">과제 추가</button>` : ""}
+          </div>
+          ${
+            participant.tasks.length
+              ? `<div class="personal-task-grid">${participant.tasks
+                  .map((item) => {
+                    const t = ensureTaskFields(item);
+                    const isSelected = task?.id === t.id;
+                    const weekView = viewTaskReport(t, company);
+                    const isCompleted = weekView.reportCompleted;
+                    const taskDone = isTaskCompleted(weekView);
+                    const taskSched = taskScheduleStatus({ ...t, progress: weekView.progress }, company);
+                    const expected = taskSched.expected;
+                    const progressValue = weekView.missing && !viewingCurrent ? 0 : weekView.progress;
+                    return `
+                      <div class="task-row ${isSelected ? "selected" : ""}" data-action="open-task-detail" data-task="${t.id}" style="cursor:pointer">
+                        <div class="task-row-head">
+                          <strong class="task-row-title">${escapeHtml(t.name)}</strong>
+                          <div class="task-row-badges">
+                            <span class="badge gray">${escapeHtml(t.difficulty)}</span>
+                            <span class="badge ${taskSched.cls} task-status-badge">${taskSched.label}</span>
+                          </div>
+                        </div>
+                        <div class="task-progress-wrap">
+                          ${renderProgress(Number(progressValue || 0), taskSched.cls)}
+                          <div class="progress-cell expected-progress">
+                            <div class="progress"><div class="bar gray" style="width:${expected === null ? 0 : expected}%"></div></div>
+                            <strong class="progress-value gray">${expected === null ? "기대-" : `기대 ${expected}%`}</strong>
+                          </div>
+                        </div>
+                        <div class="task-row-actions">
+                          <button class="btn small ${taskDone || isCompleted ? "ghost" : "primary"}" data-action="select-task" data-task="${t.id}" title="${taskDone ? "완료 과제의 기존 보고 조회" : "클릭 시 주간 보고 화면으로 이동"}" style="${taskDone || isCompleted ? "border-color:#2e7d32; color:#2e7d32; background:#e8f5e9;" : ""}">
+                            ${
+                              !viewingCurrent && weekView.missing
+                                ? "해당 주 없음"
+                                : taskDone
+                                  ? "완료 · 보고 조회"
+                                : isCompleted
+                                  ? "✓ 작성완료"
+                                  : "미작성"
+                            }
+                          </button>
+                          ${
+                            canManageTasks
+                              ? `<button class="btn ghost small danger" data-action="delete-task" data-company="${company.id}" data-participant="${participant.id}" data-task="${t.id}" title="과제 삭제">삭제</button>`
+                              : ""
+                          }
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join("")}</div>`
+              : '<div class="empty">등록된 과제가 없습니다. 과제를 추가해 진척도를 관리하세요.</div>'
+          }
+        </div>
       </div>
     `;
   }
@@ -1224,9 +1730,128 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
       addNotice: renderAddNoticeModal,
       noticeDetail: renderNoticeDetailModal,
       participantUpdate: renderParticipantUpdateModal,
-      taskDetail: renderTaskDetailModal
+      taskDetail: renderTaskDetailModal,
+      attendanceSession: renderAttendanceSessionModal,
+      attendanceCode: renderAttendanceCodeModal,
+      attendanceRecord: renderAttendanceRecordModal
     };
     return modalMap[state.modal]?.() || "";
+  }
+
+  function renderAttendanceSessionModal() {
+    const company = currentCompany();
+    const att = currentAttendance(company?.id);
+    const editing = (att?.sessions || []).find((s) => s.id === state.form.sessionId) || null;
+    const defaultDate = editing?.sessionDate || att?.today || new Date().toISOString().slice(0, 10);
+    const defaultWeek =
+      editing?.weekNumber ||
+      getConsultingWeek(company?.schedule?.startDate, new Date(`${defaultDate}T12:00:00+09:00`));
+    const defaultTitle = editing?.title || `${defaultWeek}주차 컨설팅`;
+    const useCode = editing ? Boolean(editing.requiresCode) : Boolean(state.form.useCode);
+    const codeValue = editing?.checkinCode || state.form.checkinCode || "";
+    return modalShell(
+      editing ? "출석 회차 편집" : "출석 회차 개설",
+      `
+      <p class="helper" style="margin-top:0">${escapeHtml(company?.name || "선택 협력사")}의 출석 회차를 ${editing ? "수정" : "개설"}합니다. 기본값은 1클릭 출석이며, 필요 시 현장 인증코드(4자리)를 설정할 수 있습니다.</p>
+      <div class="grid" style="grid-template-columns: 1fr 120px; gap:10px">
+        <div class="field">
+          <label for="att-session-date">일자</label>
+          <input id="att-session-date" type="date" value="${escapeHtml(defaultDate)}" data-action="att-session-date-change" />
+        </div>
+        <div class="field">
+          <label for="att-session-week">주차</label>
+          <input id="att-session-week" type="number" min="1" value="${defaultWeek}" />
+        </div>
+      </div>
+      <div class="field">
+        <label for="att-session-title">회차명</label>
+        <input id="att-session-title" value="${escapeHtml(defaultTitle)}" placeholder="예: 3주차 컨설팅" />
+      </div>
+      <div class="field">
+        <label class="attendance-check-inline">
+          <input id="att-session-use-code" type="checkbox" ${useCode ? "checked" : ""} data-action="toggle-att-code-field" />
+          <span>현장 인증코드(4자리) 사용</span>
+        </label>
+        <p class="helper" style="margin:0">체크하지 않으면 참여자가 버튼 1클릭으로 바로 출석할 수 있습니다.</p>
+      </div>
+      <div id="att-session-code-wrap" class="field ${useCode ? "" : "hidden"}">
+        <label for="att-session-code">현장 인증코드 (숫자 4자리)</label>
+        <div class="attendance-code-row">
+          <input id="att-session-code" type="text" inputmode="numeric" maxlength="4" value="${escapeHtml(codeValue)}" placeholder="예: 4821 (비우면 자동 생성)" />
+          <button type="button" class="btn ghost small" data-action="generate-attendance-code">랜덤 생성</button>
+        </div>
+      </div>
+    `,
+      `
+      <button class="btn ghost" data-action="close-modal">취소</button>
+      <button class="btn primary" data-action="save-attendance-session">${editing ? "저장" : "회차 개설"}</button>
+    `
+    );
+  }
+
+  function renderAttendanceCodeModal() {
+    const company = currentCompany();
+    const att = currentAttendance(company?.id);
+    const session = (att?.sessions || []).find((s) => s.id === state.form.sessionId);
+    if (!session) {
+      return modalShell("현장 인증코드", '<div class="empty">출석 회차를 찾을 수 없습니다.</div>', '<button class="btn primary" data-action="close-modal">닫기</button>');
+    }
+    const s = session.summary || { presentCount: 0, targetCount: 0 };
+    return modalShell(
+      `${escapeHtml(session.title)} 현장 인증코드`,
+      `
+      <p class="helper" style="margin-top:0">${escapeHtml(company?.name || "")} · ${session.weekNumber}주차 (${escapeHtml(session.sessionDate)})</p>
+      <div class="attendance-code-display">
+        <div class="attendance-code-digits">${escapeHtml(session.checkinCode || "----")}</div>
+        <p class="helper" style="margin:12px 0 0">참여자 개인 대시보드 또는 출석 관리 화면에서 위 4자리 코드를 입력하세요.</p>
+      </div>
+      <p style="text-align:center; margin:8px 0 0">현재 출석: <strong>${s.presentCount} / ${s.targetCount}명</strong></p>
+    `,
+      `
+      <button class="btn ghost" data-action="refresh-attendance">현황 새로고침</button>
+      <button class="btn primary" data-action="close-modal">닫기</button>
+    `
+    );
+  }
+
+  function renderAttendanceRecordModal() {
+    const company = currentCompany();
+    const att = currentAttendance(company?.id);
+    const session = (att?.sessions || []).find((s) => s.id === state.form.sessionId);
+    const row = (att?.participants || []).find((p) => p.id === state.form.participantId);
+    if (!session || !row) {
+      return modalShell("출결 정정", '<div class="empty">대상 출석 정보를 찾을 수 없습니다.</div>', '<button class="btn primary" data-action="close-modal">닫기</button>');
+    }
+    const cell = row.cells[session.id] || { status: "pending", note: "", checkedInAt: null };
+    const selectedStatus = cell.status === "present" ? "present" : "absent";
+    return modalShell(
+      "출결 상태 정정",
+      `
+      <p class="helper" style="margin-top:0"><strong>${escapeHtml(row.name)}</strong> (${escapeHtml(row.dept || "-")}) · ${session.weekNumber}주차 ${escapeHtml(session.title)} (${escapeHtml(session.sessionDate)})</p>
+      <div class="field">
+        <label>출결 상태</label>
+        <div class="att-status-radio-group">
+          <label class="att-status-radio">
+            <input type="radio" name="att-record-status" value="present" ${selectedStatus === "present" ? "checked" : ""} />
+            <span class="status-text green">출석</span>
+          </label>
+          <label class="att-status-radio">
+            <input type="radio" name="att-record-status" value="absent" ${selectedStatus === "absent" ? "checked" : ""} />
+            <span class="status-text red">결석</span>
+          </label>
+        </div>
+      </div>
+      <div class="field">
+        <label for="att-record-note">사유 메모 (선택)</label>
+        <input id="att-record-note" value="${escapeHtml(cell.note || "")}" maxlength="200" placeholder="예: 현장 대리 확인, 출장 불참 등" />
+      </div>
+      ${cell.checkedInAt ? `<p class="helper" style="margin:0">체크인 시각: ${formatDateTime(cell.checkedInAt)}</p>` : ""}
+    `,
+      `
+      <button class="btn ghost" data-action="close-modal">취소</button>
+      <button class="btn primary" data-action="save-attendance-record">저장</button>
+    `
+    );
   }
 
   function modalShell(title, body, foot, wide = false) {
@@ -2166,6 +2791,8 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
         JSON.stringify({
           auth: state.auth,
           view: state.view,
+          companySection: state.companySection,
+          personalSection: state.personalSection,
           selectedCompanyId: state.selectedCompanyId,
           selectedParticipantId: state.selectedParticipantId,
           selectedTaskId: state.selectedTaskId
@@ -2194,8 +2821,18 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
       return false;
     }
     state.auth = auth;
-    const view = saved.view || (auth.role === "admin" ? "admin" : "company");
+    let view = saved.view || (auth.role === "admin" ? "admin" : "company");
+    if (view === "attendance") {
+      view = "personal";
+      state.personalSection = "attendance";
+    }
     state.view = view === "admin" && auth.role !== "admin" ? "company" : view;
+    if (saved.companySection === "ops" || saved.companySection === "tasks") {
+      state.companySection = saved.companySection;
+    }
+    if (saved.personalSection === "tasks" || saved.personalSection === "report" || saved.personalSection === "attendance") {
+      state.personalSection = saved.personalSection;
+    }
     if (saved.selectedCompanyId && state.companies.some((c) => c.id === saved.selectedCompanyId)) {
       state.selectedCompanyId = saved.selectedCompanyId;
     }
@@ -2216,10 +2853,63 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
     state.baseline = snapshotDashboard(state.companies);
   }
 
+  function currentAttendance(companyId = null) {
+    const id = companyId || state.selectedCompanyId || state.auth?.companyId || state.companies[0]?.id || null;
+    return id ? state.attendanceByCompany[id] || null : null;
+  }
+
+  function syncAttendanceSummaryFromCompany(att) {
+    if (!att?.companyId || !att.summary) return;
+    if (isAdmin()) {
+      state.attendanceSummary[att.companyId] = {
+        companyId: att.companyId,
+        sessionCount: att.summary.sessionCount || 0,
+        openSessionCount: att.summary.openSessionCount || 0,
+        targetCount: att.summary.targetCount || 0,
+        presentSlots: att.summary.presentSlots || 0,
+        rate: att.summary.rate ?? null,
+        consecutiveAbsentCount: att.summary.consecutiveAbsentCount || 0
+      };
+    }
+  }
+
+  async function loadCompanyAttendance(companyId = null) {
+    if (!state.auth || typeof API.getCompanyAttendance !== "function") return null;
+    const id = companyId || state.selectedCompanyId || state.auth.companyId || state.companies[0]?.id;
+    if (!id) return null;
+    const att = await API.getCompanyAttendance(id);
+    state.attendanceByCompany[id] = att;
+    syncAttendanceSummaryFromCompany(att);
+    return att;
+  }
+
+  async function loadAttendanceSummary() {
+    if (!isAdmin() || typeof API.getAttendanceSummary !== "function") return null;
+    const result = await API.getAttendanceSummary();
+    state.attendanceSummary = result?.companies || {};
+    return state.attendanceSummary;
+  }
+
+  async function refreshAttendanceData(companyId = null) {
+    if (!state.auth) return false;
+    const jobs = [];
+    if (isAdmin() && typeof API.getAttendanceSummary === "function") {
+      jobs.push(loadAttendanceSummary().catch(() => null));
+    }
+    const targetId = companyId || state.selectedCompanyId || state.auth.companyId || state.companies[0]?.id;
+    if (targetId && typeof API.getCompanyAttendance === "function") {
+      jobs.push(loadCompanyAttendance(targetId).catch(() => null));
+    }
+    if (!jobs.length) return false;
+    await Promise.all(jobs);
+    return true;
+  }
+
   async function reloadDashboardData() {
     saveSeq += 1;
     const data = await API.getDashboard();
     applyDashboardData(data);
+    await refreshAttendanceData();
     return data;
   }
 
@@ -2237,6 +2927,9 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
           const auth=await API.session(); state.auth=auth; API.setToken(auth.token);
           sessionStorage.setItem(SESSION_STORAGE_KEY,JSON.stringify({...saved,auth}));
           await reloadDashboardData(); restoreSession();
+          if (state.selectedCompanyId && !state.attendanceByCompany[state.selectedCompanyId]) {
+            await loadCompanyAttendance(state.selectedCompanyId).catch(() => null);
+          }
         } catch (err) { if (![401,403].includes(err.status)) throw err; state.auth=null; API.setToken(''); }
       }
       if (!state.auth) { await loadPublicCompanies(); state.view='login'; }
@@ -2287,6 +2980,7 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
         state.selectedCompanyId = auth.companyId;
         state.selectedParticipantId = auth.participantId;
         state.view = "company";
+        state.companySection = "ops";
         toast(auth.role === "pmo" ? "PMO 모드로 로그인했습니다." : "참여자 모드로 로그인했습니다.");
         render();
         maybeShowParticipantUpdatePopup();
@@ -2312,6 +3006,7 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
         state.selectedCompanyId = auth.companyId;
         state.selectedParticipantId = auth.participantId;
         state.view = "personal";
+        state.personalSection = "tasks";
         toast("신규 참여자로 등록했습니다.");
         render();
       } catch (err) {
@@ -2339,6 +3034,8 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
     if (action === "logout") {
       state.auth = null;
       state.view = "login";
+      state.attendanceByCompany = {};
+      state.attendanceSummary = {};
       API.setToken("");
       await loadPublicCompanies();
       toast("로그아웃했습니다.");
@@ -2435,7 +3132,20 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
       remountProcessList("tobe", copied);
     }
 
-    if (action === "nav") setView(el.dataset.view);
+    if (action === "toggle-nav-group") {
+      const group = el.dataset.group;
+      if (group === "company" || group === "personal") {
+        if (state.view !== group) {
+          state.navExpanded[group] = true;
+          setView(group);
+        } else {
+          state.navExpanded[group] = !state.navExpanded[group];
+          render();
+        }
+      }
+    }
+
+    if (action === "nav") setView(el.dataset.view, el.dataset.section || null);
     if (action === "open-add-company") openModal("addCompany");
     if (action === 'open-add-participant') {
       if (!canManageHubParticipants()) return toast('참여자 관리 권한이 없습니다.');
@@ -2580,6 +3290,9 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
 
     if (action === "select-task") {
       state.selectedTaskId = el.dataset.task;
+      state.view = "personal";
+      state.personalSection = "report";
+      state.navExpanded.personal = true;
       render();
     }
 
@@ -2594,6 +3307,8 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
       if (el.dataset.task) state.selectedTaskId = el.dataset.task;
       state.selectedWeek = null;
       state.view = "personal";
+      state.personalSection = "tasks";
+      state.navExpanded.personal = true;
       render();
     }
 
@@ -2608,6 +3323,8 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
       state.selectedTaskId = null;
       state.selectedWeek = null;
       state.view = "personal";
+      if (state.personalSection !== "report") state.personalSection = "tasks";
+      state.navExpanded.personal = true;
       render();
     }
 
@@ -2858,6 +3575,8 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
           state.selectedParticipantId = registeredId;
           state.selectedTaskId = null;
           state.view = 'personal';
+          state.personalSection = 'tasks';
+          state.navExpanded.personal = true;
         }
         closeModal();
       }
@@ -3053,6 +3772,251 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
       company.pmo = { members };
       if (await persist("협력사 일정과 PMO 정보를 저장했습니다.")) closeModal();
     }
+
+    if (action === "open-company-attendance") {
+      const targetCompanyId = el.dataset.company || state.selectedCompanyId;
+      if (targetCompanyId) state.selectedCompanyId = targetCompanyId;
+      state.view = "personal";
+      state.personalSection = "attendance";
+      state.navExpanded.personal = true;
+      render();
+      try {
+        await refreshAttendanceData(state.selectedCompanyId);
+        render();
+      } catch (err) {
+        toast(err.message || "출석 현황을 불러오지 못했습니다.");
+      }
+    }
+
+    if (action === "refresh-attendance") {
+      try {
+        await refreshAttendanceData(currentCompany()?.id);
+        render();
+        toast("출석 현황을 최신 상태로 업데이트했습니다.");
+      } catch (err) {
+        toast(err.message || "출석 현황을 불러오지 못했습니다.");
+      }
+    }
+
+    if (action === "export-attendance-csv") {
+      const company = currentCompany();
+      if (!company) return toast("협력사를 선택해 주세요.");
+      if (!isAdmin() && !isPmo()) return toast("관리자 또는 협력사 PMO만 다운로드할 수 있습니다.");
+      try {
+        const { blob, filename } = await API.downloadCompanyAttendanceCsv(company.id);
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        toast(`출석 현황 CSV를 다운로드했습니다. (${filename})`);
+      } catch (err) {
+        toast(err.message || "CSV 다운로드에 실패했습니다.");
+      }
+    }
+
+    if (action === "open-add-attendance-session") {
+      if (!isAdmin()) return toast("관리자만 출석 회차를 개설할 수 있습니다.");
+      openModal("attendanceSession", { sessionId: null, useCode: false, checkinCode: "" });
+    }
+
+    if (action === "open-edit-attendance-session") {
+      if (!isAdmin()) return toast("관리자만 출석 회차를 수정할 수 있습니다.");
+      openModal("attendanceSession", { sessionId: el.dataset.session });
+    }
+
+    if (action === "generate-attendance-code") {
+      const input = document.getElementById("att-session-code");
+      if (input) {
+        input.value = String(Math.floor(Math.random() * 10000)).padStart(4, "0");
+      }
+    }
+
+    if (action === "save-attendance-session") {
+      if (!isAdmin()) return toast("관리자만 출석 회차를 저장할 수 있습니다.");
+      const company = currentCompany();
+      if (!company) return toast("협력사를 선택해 주세요.");
+      const sessionDate = document.getElementById("att-session-date")?.value || "";
+      const weekNumber = Number(document.getElementById("att-session-week")?.value || 0);
+      const title = document.getElementById("att-session-title")?.value.trim() || "";
+      const useCode = Boolean(document.getElementById("att-session-use-code")?.checked);
+      const checkinCode = useCode ? document.getElementById("att-session-code")?.value.trim() || "" : "";
+      if (!sessionDate) return toast("출석 일자를 입력해 주세요.");
+      if (!Number.isInteger(weekNumber) || weekNumber < 1) return toast("주차는 1 이상의 숫자로 입력해 주세요.");
+      if (useCode && checkinCode && !/^\d{4}$/.test(checkinCode)) {
+        return toast("현장 인증코드는 숫자 4자리로 입력해 주세요.");
+      }
+      try {
+        state.saving = true;
+        const editingId = state.form.sessionId;
+        const result = editingId
+          ? await API.updateAttendanceSession(company.id, editingId, {
+              sessionDate,
+              weekNumber,
+              title: title || `${weekNumber}주차 컨설팅`,
+              useCode,
+              checkinCode
+            })
+          : await API.createAttendanceSession(company.id, {
+              sessionDate,
+              weekNumber,
+              title: title || `${weekNumber}주차 컨설팅`,
+              useCode,
+              checkinCode
+            });
+        if (result?.attendance) {
+          state.attendanceByCompany[company.id] = result.attendance;
+          syncAttendanceSummaryFromCompany(result.attendance);
+        }
+        closeModal();
+        toast(editingId ? "출석 회차를 수정했습니다." : "출석 회차를 개설했습니다.");
+      } catch (err) {
+        toast(err.message || "출석 회차 저장에 실패했습니다.");
+      } finally {
+        state.saving = false;
+      }
+    }
+
+    if (action === "toggle-attendance-session") {
+      if (!isAdmin()) return toast("관리자만 회차 상태를 변경할 수 있습니다.");
+      const companyId = el.dataset.company || currentCompany()?.id;
+      const sessionId = el.dataset.session;
+      const nextStatus = el.dataset.nextStatus === "closed" ? "closed" : "open";
+      let markUncheckedAbsent = false;
+      if (nextStatus === "closed") {
+        markUncheckedAbsent = window.confirm(
+          "출석 회차를 마감할까요?\n[확인]을 누르면 미체크 참여자를 결석으로 확정 저장합니다."
+        );
+        if (!markUncheckedAbsent) return;
+      }
+      try {
+        const result = await API.updateAttendanceSession(companyId, sessionId, {
+          status: nextStatus,
+          markUncheckedAbsent
+        });
+        if (result?.attendance) {
+          state.attendanceByCompany[companyId] = result.attendance;
+          syncAttendanceSummaryFromCompany(result.attendance);
+        }
+        render();
+        toast(nextStatus === "closed" ? "출석 회차를 마감했습니다." : "출석 회차를 다시 열었습니다.");
+      } catch (err) {
+        toast(err.message || "회차 상태 변경에 실패했습니다.");
+      }
+    }
+
+    if (action === "delete-attendance-session") {
+      if (!isAdmin()) return toast("관리자만 출석 회차를 삭제할 수 있습니다.");
+      const companyId = el.dataset.company || currentCompany()?.id;
+      const sessionId = el.dataset.session;
+      if (!window.confirm("이 출석 회차와 해당 회차의 출결 기록을 모두 삭제할까요?")) return;
+      try {
+        state.saving = true;
+        const result = await API.deleteAttendanceSession(companyId, sessionId);
+        if (result?.attendance) {
+          state.attendanceByCompany[companyId] = result.attendance;
+          syncAttendanceSummaryFromCompany(result.attendance);
+        }
+        render();
+        toast("출석 회차를 삭제했습니다.");
+      } catch (err) {
+        toast(err.message || "출석 회차 삭제에 실패했습니다.");
+      } finally {
+        state.saving = false;
+      }
+    }
+
+    if (action === "open-attendance-code") {
+      if (!isAdmin()) return;
+      openModal("attendanceCode", { sessionId: el.dataset.session });
+    }
+
+    if (action === "bulk-attendance") {
+      if (!isAdmin()) return toast("관리자만 일괄 출석 처리할 수 있습니다.");
+      const companyId = el.dataset.company || currentCompany()?.id;
+      const sessionId = el.dataset.session;
+      const status = el.dataset.status === "absent" ? "absent" : "present";
+      const label = status === "present" ? "출석" : "결석";
+      if (!window.confirm(`아직 체크하지 않은 참여자를 모두 "${label}" 처리할까요?`)) return;
+      try {
+        const result = await API.bulkSetAttendanceRecords(companyId, sessionId, {
+          status,
+          onlyUnchecked: true
+        });
+        if (result?.attendance) {
+          state.attendanceByCompany[companyId] = result.attendance;
+          syncAttendanceSummaryFromCompany(result.attendance);
+        }
+        render();
+        toast(
+          result?.updatedCount
+            ? `${result.updatedCount}명을 ${label} 처리했습니다.`
+            : "일괄 처리할 미체크 참여자가 없습니다."
+        );
+      } catch (err) {
+        toast(err.message || "일괄 출석 처리에 실패했습니다.");
+      }
+    }
+
+    if (action === "open-attendance-record-modal") {
+      if (!isAdmin()) return;
+      openModal("attendanceRecord", {
+        companyId: el.dataset.company || currentCompany()?.id,
+        sessionId: el.dataset.session,
+        participantId: el.dataset.participant
+      });
+    }
+
+    if (action === "save-attendance-record") {
+      if (!isAdmin()) return toast("관리자만 출결 상태를 수정할 수 있습니다.");
+      const companyId = state.form.companyId || currentCompany()?.id;
+      const sessionId = state.form.sessionId;
+      const participantId = state.form.participantId;
+      const status =
+        document.querySelector("input[name='att-record-status']:checked")?.value || "absent";
+      const note = document.getElementById("att-record-note")?.value.trim() || "";
+      try {
+        state.saving = true;
+        const result = await API.setAttendanceRecord(companyId, sessionId, participantId, {
+          status,
+          note
+        });
+        if (result?.attendance) {
+          state.attendanceByCompany[companyId] = result.attendance;
+          syncAttendanceSummaryFromCompany(result.attendance);
+        }
+        closeModal();
+        toast("출결 상태를 저장했습니다.");
+      } catch (err) {
+        toast(err.message || "출결 저장에 실패했습니다.");
+      } finally {
+        state.saving = false;
+      }
+    }
+
+    if (action === "attendance-checkin") {
+      const companyId = el.dataset.company || currentCompany()?.id;
+      const sessionId = el.dataset.session;
+      const codeInputId = el.dataset.codeInput;
+      const code = codeInputId ? document.getElementById(codeInputId)?.value.trim() || "" : "";
+      if (codeInputId && !/^\d{4}$/.test(code)) {
+        return toast("현장 인증코드 4자리 숫자를 입력해 주세요.");
+      }
+      try {
+        const result = await API.checkInAttendance(companyId, sessionId, code ? { code } : {});
+        if (result?.attendance) {
+          state.attendanceByCompany[companyId] = result.attendance;
+          syncAttendanceSummaryFromCompany(result.attendance);
+        }
+        render();
+        toast(result?.alreadyCheckedIn ? "이미 출석 완료된 회차입니다." : "출석 체크가 완료되었습니다.");
+      } catch (err) {
+        toast(err.message || "출석 체크에 실패했습니다.");
+      }
+    }
   });
 
   let progressSaveTimer = null;
@@ -3090,6 +4054,17 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
       state.search = el.value;
       render();
       const input = document.getElementById("search");
+      if (input) {
+        input.focus();
+        const len = input.value.length;
+        input.setSelectionRange(len, len);
+      }
+    }
+
+    if (action === "attendance-search") {
+      state.attendanceSearch = el.value;
+      render();
+      const input = document.getElementById("attendance-search");
       if (input) {
         input.focus();
         const len = input.value.length;
@@ -3192,14 +4167,28 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
     if (action === "select-company") {
       state.selectedCompanyId = el.value;
       state.selectedWeek = null;
+      state.attendanceFilterDept = "all";
       const company = currentCompany();
       if (company?.participants[0]) state.selectedParticipantId = company.participants[0].id;
       render();
       maybeShowParticipantUpdatePopup();
+      loadCompanyAttendance(state.selectedCompanyId)
+        .then((att) => {
+          if (att) render();
+        })
+        .catch(() => null);
     }
 
     if (action === "change-report-week") {
       state.selectedWeek = Number(el.value);
+      render();
+    }
+
+    if (action === "change-report-participant") {
+      const target = allParticipants().find((row) => row.participant.id === el.value)?.participant;
+      if (!canViewParticipant(target)) return;
+      state.selectedParticipantId = el.value;
+      state.selectedTaskId = null;
       render();
     }
 
@@ -3264,6 +4253,38 @@ ${canManageHubParticipants() ? '<button class="btn ghost" data-action="open-add-
 
     if (action === "recalc-stats") {
       syncProcessTotalsToStatistics();
+    }
+
+    if (action === "toggle-att-code-field") {
+      const wrap = document.getElementById("att-session-code-wrap");
+      if (wrap) wrap.classList.toggle("hidden", !el.checked);
+    }
+
+    if (action === "att-session-date-change") {
+      const company = currentCompany();
+      const dateVal = el.value;
+      const weekEl = document.getElementById("att-session-week");
+      if (dateVal && weekEl) {
+        const nextWeek = getConsultingWeek(
+          company?.schedule?.startDate,
+          new Date(`${dateVal}T12:00:00+09:00`)
+        );
+        weekEl.value = String(nextWeek);
+        const titleEl = document.getElementById("att-session-title");
+        if (titleEl && /^\d+주차 컨설팅$/.test(titleEl.value.trim())) {
+          titleEl.value = `${nextWeek}주차 컨설팅`;
+        }
+      }
+    }
+
+    if (action === "attendance-filter-dept") {
+      state.attendanceFilterDept = el.value || "all";
+      render();
+    }
+
+    if (action === "attendance-filter-status") {
+      state.attendanceFilterStatus = el.value || "all";
+      render();
     }
   });
 

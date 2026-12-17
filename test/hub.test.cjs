@@ -38,10 +38,12 @@ test('UI and progress snapshot use only selected-week content, keeping old feedb
  assert.equal(a.viewTaskReport(task,c).instructorFeedback,'Old feedback');
 });
 test('hub shows peer progress but only own detail navigates to the personal dashboard',async()=>{
- const {a,click}=ui();const html=a.renderCompanyHub();assert(html.includes('Peer task'));assert(html.includes('Company notice'));assert(html.includes('70%'));assert(html.includes('강사 피드백 작성'));
+ const {a,click}=ui();
+ a.state.companySection='ops';const opsHtml=a.renderCompanyHub();assert(opsHtml.includes('Company notice'));assert(!opsHtml.includes('Peer task'));
+ a.state.companySection='tasks';const html=a.renderCompanyHub();assert(html.includes('Peer task'));assert(!html.includes('Company notice'));assert(html.includes('70%'));assert(html.includes('강사 피드백 작성'));
  assert(html.includes('data-action="view-person" data-company="c1" data-participant="p1"'));assert(!html.includes('data-action="view-person" data-company="c1" data-participant="p2"'));
  await click({action:'view-person',company:'c1',participant:'p2',task:'t2'});assert.equal(a.state.view,'company');
- await click({action:'view-person',company:'c1',participant:'p1',task:'t1'});assert.equal(a.state.view,'personal');assert.equal(a.state.selectedParticipantId,'p1');assert.equal(a.state.selectedTaskId,'t1');assert(!a.renderPersonalDashboard().includes('Peer task'));
+ await click({action:'view-person',company:'c1',participant:'p1',task:'t1'});assert.equal(a.state.view,'personal');assert.equal(a.state.personalSection,'tasks');assert.equal(a.state.selectedParticipantId,'p1');assert.equal(a.state.selectedTaskId,'t1');assert(!a.renderPersonalDashboard().includes('Peer task'));
 });
 test('viewing hub summaries cannot add peer changes to a personal save',()=>{
  const {a,ctx}=ui();a.renderCompanyHub();a.state.companies[0].participants[0].tasks[0].name='Edited own task';const changes=vm.runInContext('buildDashboardChanges(audit.state.baseline,audit.state.companies)',ctx);assert.deepEqual(Array.from(changes.tasks.updated,t=>t.id),['t1']);
@@ -52,17 +54,20 @@ test('completed tasks show completion and are excluded from weekly report writin
  tasks[0].progress=100;tasks[0].reportCompleted=false;
  tasks.push({id:'active',name:'Active task',progress:99});
  a.state.selectedTaskId=null;
- const html=a.renderPersonalDashboard();
+ a.state.personalSection='tasks';
+ const tasksHtml=a.renderPersonalDashboard();
  assert.equal(a.state.selectedTaskId,'active');
- assert.match(html,/task-status-badge">완료<\/span>/);
- assert.match(html,/완료 · 보고 조회/);
- const options=html.match(/<select id="report-task"[^>]*>([\s\S]*?)<\/select>/)[1];
+ assert.match(tasksHtml,/task-status-badge">완료<\/span>/);
+ assert.match(tasksHtml,/완료 · 보고 조회/);
+ a.state.personalSection='report';
+ const reportHtml=a.renderPersonalDashboard();
+ const options=reportHtml.match(/<select id="report-task"[^>]*>([\s\S]*?)<\/select>/)[1];
  assert(!options.includes('value="t1"'));assert(options.includes('value="active"'));
 });
 
 test('completed task reports remain readable and progress can reopen report writing',()=>{
  const {a}=ui();const task=a.state.companies[0].participants[0].tasks[0];
- task.progress=100;a.state.selectedTaskId=task.id;
+ task.progress=100;a.state.selectedTaskId=task.id;a.state.personalSection='report';
  let html=a.renderPersonalDashboard();
  assert(html.includes('Own report'));assert(html.includes('주간보고 작성 대상에서 제외'));
  assert(!html.includes('data-action="save-personal"'));
@@ -78,10 +83,13 @@ test('past reports use historical progress and keep completed tasks in historica
  company.schedule={startDate:'2026-01-01',endDate:'2026-12-31'};
  task.progress=100;task.weeklyReports=[{weekNumber:1,progress:30,weeklySummary:'Historical report'}];
  a.state.selectedWeek=1;
- const html=a.renderPersonalDashboard();
- assert(html.includes('Historical report'));
- assert(!html.match(/task-status-badge">([^<]*)/)[1].includes('완료'));
- assert(html.match(/<select id="report-task"[^>]*>([\s\S]*?)<\/select>/)[1].includes('value="t1"'));
+ a.state.personalSection='tasks';
+ const tasksHtml=a.renderPersonalDashboard();
+ assert(!tasksHtml.match(/task-status-badge">([^<]*)/)[1].includes('완료'));
+ a.state.personalSection='report';
+ const reportHtml=a.renderPersonalDashboard();
+ assert(reportHtml.includes('Historical report'));
+ assert(reportHtml.match(/<select id="report-task"[^>]*>([\s\S]*?)<\/select>/)[1].includes('value="t1"'));
  assert.equal(ctx.isTaskCompleted({progress:'100'}),true);
  assert.equal(ctx.isTaskCompleted({progress:99}),false);
 });

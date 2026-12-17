@@ -111,5 +111,98 @@ const API = {
       method: "POST",
       body: JSON.stringify({})
     });
+  },
+
+  getAttendanceSummary() {
+    return this.request("/attendance/summary", { cache: "no-store" });
+  },
+
+  getCompanyAttendance(companyId) {
+    return this.request(`/companies/${encodeURIComponent(companyId)}/attendance`, { cache: "no-store" });
+  },
+
+  createAttendanceSession(companyId, payload) {
+    return this.request(`/companies/${encodeURIComponent(companyId)}/attendance/sessions`, {
+      method: "POST",
+      body: JSON.stringify(payload || {})
+    });
+  },
+
+  updateAttendanceSession(companyId, sessionId, payload) {
+    return this.request(
+      `/companies/${encodeURIComponent(companyId)}/attendance/sessions/${encodeURIComponent(sessionId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload || {})
+      }
+    );
+  },
+
+  deleteAttendanceSession(companyId, sessionId) {
+    return this.request(
+      `/companies/${encodeURIComponent(companyId)}/attendance/sessions/${encodeURIComponent(sessionId)}`,
+      {
+        method: "DELETE"
+      }
+    );
+  },
+
+  checkInAttendance(companyId, sessionId, payload = {}) {
+    return this.request(
+      `/companies/${encodeURIComponent(companyId)}/attendance/sessions/${encodeURIComponent(sessionId)}/checkin`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload || {})
+      }
+    );
+  },
+
+  setAttendanceRecord(companyId, sessionId, participantId, payload) {
+    return this.request(
+      `/companies/${encodeURIComponent(companyId)}/attendance/sessions/${encodeURIComponent(sessionId)}/records/${encodeURIComponent(participantId)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload || {})
+      }
+    );
+  },
+
+  bulkSetAttendanceRecords(companyId, sessionId, payload) {
+    return this.request(
+      `/companies/${encodeURIComponent(companyId)}/attendance/sessions/${encodeURIComponent(sessionId)}/records`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload || {})
+      }
+    );
+  },
+
+  async downloadCompanyAttendanceCsv(companyId) {
+    const headers = {};
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    const res = await fetch(
+      `/api/companies/${encodeURIComponent(companyId)}/attendance/export.csv`,
+      { headers, cache: "no-store" }
+    );
+    if (!res.ok) {
+      let body = null;
+      try {
+        body = await res.json();
+      } catch {
+        body = null;
+      }
+      const error = new Error(body?.error || "CSV 다운로드에 실패했습니다.");
+      error.status = res.status;
+      error.body = body;
+      throw error;
+    }
+    const disposition = res.headers.get("content-disposition") || "";
+    const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+    const fallbackMatch = disposition.match(/filename="([^"]+)"/i);
+    const filename = utf8Match
+      ? decodeURIComponent(utf8Match[1])
+      : fallbackMatch?.[1] || `출석현황_${companyId}.csv`;
+    const blob = await res.blob();
+    return { blob, filename };
   }
 };

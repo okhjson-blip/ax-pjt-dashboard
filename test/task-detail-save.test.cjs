@@ -157,6 +157,7 @@ test('scoped basics save refreshes the participant hub projection', async () => 
   const ui = harness();
   ui.elements['detail-task-name'].value = 'Updated hub task';
   await ui.click('save-task-section', 'basics');
+  ui.state.companySection = 'tasks';
   assert.match(ui.renderCompanyHub(), /Updated hub task/);
 });
 
